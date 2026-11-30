@@ -2,9 +2,11 @@
 
 This is the existing React/FastAPI/Ollama application. PDFs, Chroma and conversation history remain under `storage/`. No data is uploaded to cloud services. The normal launcher binds FastAPI to loopback and serves the built frontend from that same process.
 
+The Turbo optimization is version **0.3.1**. See `PERFORMANCE.md` for measured timings, settings and remaining limits. After updating source, run `Stop-PDF-Intelligence.cmd` and then `Start-PDF-Intelligence.cmd` to replace a launcher-owned older backend. A manually started older backend still needs Ctrl+C in its original terminal.
+
 ## Start on this computer
 
-1. Close the **old backend terminal** currently using port 8000 with Ctrl+C. The launcher deliberately refuses to terminate processes it did not start. Stop an old Vite terminal too if it is no longer needed.
+1. If a **manually started older backend** occupies port 8000, close its original terminal with Ctrl+C. For a launcher-owned older backend, use `Stop-PDF-Intelligence.cmd`. A compatible running backend is reused automatically. Stop an old Vite terminal too if it is no longer needed.
 2. Double-click `Start-PDF-Intelligence.cmd` in the project folder. It validates the virtual environment, dependencies, Ollama models, frontend build and backend health, then opens **http://127.0.0.1:8000**.
 3. Double-click `Stop-PDF-Intelligence.cmd` to stop only services recorded as started by this launcher. Existing Ollama or manually started servers stay running.
 
@@ -90,6 +92,8 @@ Remove-Item Env:PDF_INTELLIGENCE_STORAGE
 - Select at most two PDFs per conversation. `null` means all indexed PDFs; `[]` means no PDFs. Unavailable selections are retained and block chat until explicitly changed. Older conversations migrate to all-documents scope because their previous selection was never saved.
 - Changing the document scope keeps the visible chat transcript, but starts a fresh follow-up memory scope. This prevents earlier document evidence entering the new scope.
 - Retrieval includes up to eight bounded passages and four short history messages. Broad questions can still miss evidence in long PDFs. Quick prompts use retrieved passages; they are **not full-document learning modes or systematic summaries**.
-- Generated answers use structured source IDs and exact quotation checks against retrieved passages. This establishes traceability, not semantic proof of every claim. A small local model can still misclassify facts. Clearly labelled resume/course comparisons use exact section matching; unrecognized layouts retain ordinary grounded retrieval.
+- Labelled skills, certifications, education, experience, modules, contact fields and dates use deterministic local extraction when recognized. Uncertain layouts fall back to RAG. Generated answers use compact structured source IDs; direct quotations are normalized and checked against evidence. Invalid paragraphs are removed; unvalidated outputs return actual source excerpts. These checks establish traceability, not semantic proof of every claim.
 - PDF viewing renders one page at a time through the existing PyMuPDF dependency, with a 2400-pixel dimension cap and approximately four-million-pixel raster budget. Page navigation, page counts and zoom work without native-browser PDF support or CDN assets. Text selection/search, selectable overlays and screen-reader PDF text remain future work. The original PDF can be opened separately.
-- No response streaming, OCR, background summarization or installer is included in this milestone. See `DEVELOPMENT.md` for the remaining roadmap.
+- Responses stream genuine processing stages and provisional text. Stop cancels the in-flight request; only finalized answer/message pairs are saved. Turbo, Balanced (default) and Deep Analysis modes are available in the header and persist in local browser storage. Open Performance beneath an answer for actual per-request measurements.
+- Caches are bounded, expire after five minutes, live in RAM, and include document versions and conversation/scope identity. Uploads, indexing and deletions invalidate them. No generated-answer cache is shared between conversations.
+- OCR, background full-document summarization and installers remain outside this milestone. Cold CPU inference can still take a minute; detailed generations may exceed warm latency targets. See `PERFORMANCE.md` and `DEVELOPMENT.md`.

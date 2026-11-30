@@ -7,30 +7,16 @@ COURSE_SECTIONS = {"course topics", "topics covered", "curriculum", "syllabus", 
 
 
 def section_items(text, accepted):
-    active = False
+    from .extraction import parse_sections
     items = []
-    for line in text.splitlines():
-        line = line.strip(" \t-*•")
-        heading = HEADINGS.match(line)
-        if heading:
-            # Require a delimiter or a heading-only line to avoid matching prose.
-            label, rest = heading.group(1).casefold(), heading.group(2).strip()
-            if rest and not line[len(heading.group(1)):].lstrip().startswith(':'):
-                active = False
-                continue
-            active = label in accepted
-            line = rest
-        elif re.match(r"^(professional experience|employment|summary|achievements|contact|interests|training|awards|references|objective)\b", line, re.I):
-            active = False
-        if active and line:
-            for item in re.split(r"[,;|•]", line):
-                item = item.strip(" \t-*•").rstrip('.')
-                if 1 < len(item) <= 80:
-                    items.append(item)
-            if heading and heading.group(2).strip():
-                # An inline field ends on its own line; following prose is not
-                # another skill or topic entry.
-                active = False
+    for section in parse_sections([{'page':1, 'text':text}]):
+        if section['label'].casefold() not in accepted:
+            continue
+        for line in section['lines']:
+            for value in re.split(r'[,;|•]', line['text']):
+                value = value.strip(' \t-*•').rstrip('.')
+                if 1 < len(value) <= 80:
+                    items.append(value)
     return items
 
 

@@ -71,6 +71,8 @@ def initialize_database():
         message_columns = {row["name"] for row in connection.execute("PRAGMA table_info(messages)")}
         if "scope_version" not in message_columns:
             connection.execute("ALTER TABLE messages ADD COLUMN scope_version INTEGER NOT NULL DEFAULT 0")
+        if "performance" not in message_columns:
+            connection.execute("ALTER TABLE messages ADD COLUMN performance TEXT DEFAULT NULL")
 
 
 def decode_conversation(row):
@@ -106,9 +108,9 @@ def save_exchange(conversation_id, question, result, scope_version):
         if row is None or row["scope_version"] != scope_version:
             raise ValueError("Conversation selection changed. Please retry your question.")
         connection.executemany(
-            "INSERT INTO messages (conversation_id, role, content, sources, created_at, scope_version) VALUES (?, ?, ?, ?, ?, ?)",
-            [(conversation_id, "user", question, "[]", now, scope_version),
-             (conversation_id, "assistant", result["answer"], json.dumps(result["sources"]), now, scope_version)]
+            "INSERT INTO messages (conversation_id, role, content, sources, created_at, scope_version, performance) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(conversation_id, "user", question, "[]", now, scope_version, None),
+             (conversation_id, "assistant", result["answer"], json.dumps(result["sources"]), now, scope_version, json.dumps(result.get('performance')))]
         )
         title = " ".join(question.split())[:60] if row["title"] == "New conversation" else row["title"]
         connection.execute("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?", (title, now, conversation_id))
@@ -198,6 +200,7 @@ def get_messages(conversation_id, limit=None, scope_version=None):
         message["sources"] = json.loads(
             message["sources"]
         )
+        message['performance'] = json.loads(message['performance']) if message['performance'] else None
         messages.append(message)
 
     return messages

@@ -127,7 +127,7 @@ class IntegrationTests(unittest.TestCase):
     def test_crud_atomic_exchange_and_bounded_scoped_memory(self):
         identifier = self.create([self.resume])
         captured = []
-        def answer(question, documents, history):
+        def answer(question, documents, history, **kwargs):
             captured.append((documents, history))
             return {'answer': 'Python is listed. [Source 1]', 'sources': [{'document': self.resume, 'page': 1, 'text': 'Python'}]}
         with patch.object(conversation_api, 'ask_question', side_effect=answer):
@@ -161,15 +161,15 @@ class IntegrationTests(unittest.TestCase):
         structured = json.dumps({'answer': 'Python is a technical skill. [Source 1]', 'insufficient_evidence': False,
                                  'evidence': [{'source_id': 1, 'quote': 'Python, SQL'}]})
         with patch.object(rag, 'call_ollama', return_value=structured) as call:
-            result = rag.ask_question('List technical skills', documents=[self.resume])
+            result = rag.ask_question('Explain the technical skill evidence', documents=[self.resume])
             self.assertEqual(len(result['sources']), 1)
             prompt = call.call_args.args[1]
             self.assertNotIn('COURSE BROCHURE', prompt)
             self.assertIn('SPOKEN LANGUAGES', prompt)
             self.assertIn('credential', call.call_args.args[0])
         with patch.object(rag, 'call_ollama', return_value='Invented assertion. [Source 99]'):
-            result = rag.ask_question('List skills', documents=[self.resume])
-            self.assertIn('could not be validated', result['answer'])
+            result = rag.ask_question('Explain skill evidence', documents=[self.resume])
+            self.assertIn('retrieved source excerpts', result['answer'])
         with patch.object(rag, 'call_ollama') as call:
             result = rag.ask_question('List skills', documents=[])
             call.assert_not_called()
@@ -183,7 +183,7 @@ class IntegrationTests(unittest.TestCase):
                    'evidence': [{'source_id': 1, 'quote': 'Python, SQL'}]}
         self.assertIn('[Source 1]', rag.validate_answer(json.dumps(payload), sources))
         payload['evidence'][0]['quote'] = 'English and Hindi are technical skills'
-        self.assertIn('could not be validated', rag.validate_answer(json.dumps(payload), sources))
+        self.assertIn('retrieved source excerpts', rag.validate_answer(json.dumps(payload), sources))
         payload['insufficient_evidence'] = True
         self.assertIn('could not establish', rag.validate_answer(json.dumps(payload), sources))
 
@@ -219,8 +219,8 @@ class IntegrationTests(unittest.TestCase):
         with patch.object(rag, 'call_ollama', return_value='Explain Python advantages') as call:
             self.assertEqual(rag.rewrite_question('Explain SQL indexes', past), 'Explain SQL indexes')
             call.assert_not_called()
-            self.assertEqual(rag.rewrite_question('What are its advantages?', past), 'Explain Python advantages')
-            call.assert_called_once()
+            self.assertIn('Previous topic: Explain Python', rag.rewrite_question('What are its advantages?', past))
+            call.assert_not_called()
         self.assertLess(len(rag.format_history([{'role': 'user', 'content': 'x' * 5000}] * 100)), 2500)
 
     def test_registered_pdf_only_and_original_name(self):
@@ -258,6 +258,161 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(client.get('/api/documents/' + self.resume + '/pages/2').status_code, 400)
         self.assertEqual(client.get('/api/documents/' + self.resume + '/pages/1?zoom=999').status_code, 422)
         self.assertEqual(client.get('/api/documents/missing.pdf/info').status_code, 404)
+
+
+# Turbo acceptance tests extend the same isolated synthetic fixture suite.
+class TurboTests(unittest.TestCase):
+    upload = staticmethod(IntegrationTests.upload)
+    create = IntegrationTests.create
+
+    @classmethod
+    def setUpClass(cls):
+        IntegrationTests.setUpClass.__func__(cls)
+
+    @classmethod
+    def tearDownClass(cls):
+        IntegrationTests.tearDownClass.__func__(cls)
+    def test_instant_extraction_no_ai_and_cache_scope(self):
+        from services import cache
+        cache.invalidate()
+        with patch.object(rag, 'call_ollama') as generate, patch.object(vectors, 'generate_embedding') as embed:
+            first = rag.ask_question('So what are the main applicable skills in the document?', documents=[self.resume], cache_namespace='chat-a')
+            second = rag.ask_question('So what are the main applicable skills in the document?', documents=[self.resume], cache_namespace='chat-a')
+            other = rag.ask_question('So what are the main applicable skills in the document?', documents=[self.resume], cache_namespace='chat-b')
+            generate.assert_not_called()
+            embed.assert_not_called()
+        self.assertEqual(first['performance']['route'], 'instant_extraction')
+        self.assertEqual(first['performance']['ai_requests'], 0)
+        self.assertFalse(first['performance']['extraction_cached'])
+        self.assertTrue(second['performance']['extraction_cached'])
+        self.assertFalse(other['performance']['extraction_cached'])
+        self.assertIn('Python', first['answer'])
+        self.assertNotIn('Hindi', first['answer'])
+        self.assertNotIn('Cloud Practitioner', first['answer'])
+        self.assertTrue(all(source['document'] == self.resume for source in first['sources']))
+        self.assertTrue(all(source['page'] == 1 for source in first['sources']))
+
+    def test_categories_dates_modules_and_uncertain_layout(self):
+        resume = self.upload('sections.pdf', 'TECHNICAL SKILLS\nRust, SQL\nSPOKEN LANGUAGES\nFrench\nCERTIFICATIONS\nExample Certificate\nEDUCATION\nExample Degree 2022\nPROFESSIONAL EXPERIENCE\nEngineer, Example Co, 2023-2025\nCONTACT INFORMATION\nhello@example.invalid')
+        course = self.upload('module-list.pdf', 'COURSE MODULES\nNetworking fundamentals\nDeployment basics')
+        for query, doc, expected in [('List certifications',resume,'Example Certificate'),
+                                     ('Identify educational qualifications',resume,'Example Degree'),
+                                     ('Extract professional experience',resume,'Engineer'),
+                                     ('Extract contact information',resume,'hello@example.invalid'),
+                                     ('Extract dates',resume,'2023-2025'),
+                                     ('List course modules',course,'Networking fundamentals')]:
+            with patch.object(rag, 'call_ollama') as call:
+                result = rag.ask_question(query, documents=[doc])
+                call.assert_not_called()
+            self.assertIn(expected, result['answer'])
+            self.assertEqual(result['performance']['route'], 'instant_extraction')
+        unlabelled = self.upload('uncertain.pdf', 'A narrative mentions Rust programming without a labelled skills section.')
+        with patch.object(rag, 'call_ollama', return_value='Rust is mentioned. [Source 1]') as call:
+            result = rag.ask_question('List technical skills', documents=[unlabelled])
+            call.assert_called_once()
+        self.assertEqual(result['performance']['route'], 'standard_rag')
+
+    def test_partial_validation_and_pdf_hyphenation(self):
+        sources = [{'document':'a.pdf','page':1,'text':'Technical know-\nledge includes Python and SQL.'}]
+        text = 'The source mentions "Technical knowledge". [Source 1]\n\nAn invented claim. [Source 9]'
+        result = rag.validate_answer(text, sources)
+        self.assertIn('Technical knowledge', result)
+        self.assertNotIn('invented', result)
+        bad_quote = rag.validate_answer('The source says "Certified surgeon". [Source 1]', sources)
+        self.assertIn('retrieved source excerpts', bad_quote)
+        paraphrase = rag.validate_answer('Python and SQL are mentioned. [Source 1]', sources)
+        self.assertEqual(paraphrase, 'Python and SQL are mentioned. [Source 1]')
+        malformed = rag.validate_answer('{broken JSON', sources)
+        self.assertIn('[Source 1]', malformed)
+        self.assertIn('know-', malformed)
+
+    def test_compact_citations_and_incremental_json_preview(self):
+        sources = [{'document':'a.pdf','page':1,'text':'Python and SQL are listed.'}]
+        payload = json.dumps({'answer':'Python and SQL are listed.', 'source_ids':[1]})
+        self.assertEqual(rag.validate_answer(payload, sources), 'Python and SQL are listed. [Source 1]')
+        self.assertEqual(rag.partial_answer('{"answer":"Python'), 'Python')
+        self.assertEqual(rag.partial_answer('{"answer":"Line 1\\nLine 2","source_ids":[1]}'), 'Line 1\nLine 2')
+        self.assertNotIn('source_ids', rag.partial_answer(payload))
+        self.assertIn('retrieved source excerpts', rag.validate_answer(json.dumps({'answer':'Unknown', 'source_ids':[99]}), sources))
+        absence = 'Python is listed. No further Python experience is provided. [Source 1]'
+        checked = rag.validate_answer(absence, sources)
+        self.assertIn('Python is listed.', checked)
+        self.assertNotIn('No further', checked)
+
+    def test_retrieval_cache_and_upload_delete_invalidation(self):
+        from services import cache
+        cache.invalidate()
+        with patch.object(rag, 'call_ollama', return_value='Python is mentioned. [Source 1]'):
+            one = rag.ask_question('Describe the listed technology.', documents=[self.resume], cache_namespace='cache-chat')
+            two = rag.ask_question('Describe the listed technology.', documents=[self.resume], cache_namespace='cache-chat')
+            self.assertFalse(one['performance']['retrieval_cached'])
+            self.assertTrue(two['performance']['retrieval_cached'])
+            uploaded = self.upload('cache-new.pdf', 'Cache invalidation synthetic text')
+            three = rag.ask_question('Describe the listed technology.', documents=[self.resume], cache_namespace='cache-chat')
+            self.assertFalse(three['performance']['retrieval_cached'])
+            client.delete('/api/documents/' + uploaded)
+            four = rag.ask_question('Describe the listed technology.', documents=[self.resume], cache_namespace='cache-chat')
+            self.assertFalse(four['performance']['retrieval_cached'])
+        from services.cache import BoundedCache
+        bounded = BoundedCache(entries=2, bytes_limit=1000)
+        for index in range(5): bounded.put(index, {'value':index})
+        self.assertEqual(len(bounded.data), 2)
+        self.assertLessEqual(bounded.bytes, 1000)
+
+    def test_stream_stages_finalization_modes_and_performance_persistence(self):
+        identifier = self.create([self.resume])
+        def answer(question, documents, history, **kwargs):
+            kwargs['on_event']({'type':'stage','stage':'Searching selected documents'})
+            kwargs['on_event']({'type':'token','text':'Provisional unsupported draft', 'provisional':True})
+            kwargs['on_event']({'type':'stage','stage':'Validating sources'})
+            return {'answer':'Python is listed. [Source 1]', 'sources':[{'document':self.resume,'page':1,'text':'Python'}],
+                    'performance':{'route':'standard_rag','mode':kwargs['mode'],'ai_requests':1}}
+        with patch.object(conversation_api, 'ask_question', side_effect=answer):
+            response = client.post(f'/api/conversations/{identifier}/chat/stream', json={'question':'Describe skills','mode':'turbo'})
+        self.assertEqual(response.status_code, 200)
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[0]['type'], 'started')
+        self.assertEqual(events[-1]['type'], 'final')
+        self.assertTrue(any(event['type'] == 'token' and event['provisional'] for event in events))
+        messages = history.get_messages(identifier)
+        self.assertEqual(len(messages), 2)
+        self.assertNotIn('Provisional', messages[-1]['content'])
+        self.assertEqual(messages[-1]['performance']['mode'], 'turbo')
+        self.assertEqual(client.post(f'/api/conversations/{identifier}/chat/stream', json={'question':'x','mode':'invalid'}).status_code, 422)
+
+    def test_stream_cancellation_and_duplicate_protection(self):
+        from threading import Thread, Event
+        from uuid import uuid4
+        started = Event()
+        identifier = self.create([self.resume])
+        request_id = str(uuid4())
+        output = []
+        def blocked(question, **kwargs):
+            started.set()
+            kwargs['cancel'].event.wait(4)
+            kwargs['cancel'].check()
+            raise AssertionError('Cancellation did not reach the worker')
+        with patch.object(conversation_api, 'ask_question', side_effect=blocked):
+            worker = Thread(target=lambda: output.append(client.post(f'/api/conversations/{identifier}/chat/stream', json={'question':'Describe evidence','request_id':request_id})))
+            worker.start()
+            self.assertTrue(started.wait(3))
+            self.assertEqual(client.post(f'/api/conversations/{identifier}/chat/stream', json={'question':'Duplicate'}).status_code, 429)
+            self.assertEqual(client.post(f'/api/conversations/wrong/requests/{request_id}/cancel').status_code, 404)
+            response = client.post(f'/api/conversations/{identifier}/requests/{request_id}/cancel')
+            self.assertEqual(response.status_code, 200)
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(history.get_messages(identifier), [])
+        self.assertFalse(conversation_api.inference_lock.locked())
+
+    def test_stream_disconnect_error_never_persists(self):
+        identifier = self.create([self.resume])
+        with patch.object(conversation_api, 'ask_question', side_effect=requests.ConnectionError):
+            response = client.post(f'/api/conversations/{identifier}/chat/stream', json={'question':'Describe evidence'})
+        events = [json.loads(line) for line in response.text.splitlines()]
+        self.assertEqual(events[-1]['type'], 'error')
+        self.assertIn('Ollama disconnected', events[-1]['detail'])
+        self.assertEqual(history.get_messages(identifier), [])
 
 
 if __name__ == '__main__':

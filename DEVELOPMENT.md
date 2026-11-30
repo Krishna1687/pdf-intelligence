@@ -1,5 +1,7 @@
 # Autonomous upgrade development record
 
+**Current optimization milestone: v0.3.1.** See [PERFORMANCE.md](PERFORMANCE.md) for the Turbo routing, caching, streaming/cancellation, current measurements, 22-test regression suite and modified-file inventory. The record below describes checkpoint `57dea06`; its future streaming/validation items have since been implemented by the Turbo optimization. Learning modes and full-document summaries remain outside this task.
+
 ## Scope of this milestone
 
 Preserve the v0.1 application and the existing uncommitted conversation-memory implementation; stabilize conversation/document isolation first. This milestone provides the v0.2 conversation foundation, an integrated locally rendered PDF viewer, production frontend serving and a Windows launcher. It does not claim that all requested phases have been completed.

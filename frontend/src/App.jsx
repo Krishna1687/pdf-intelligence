@@ -26,6 +26,8 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import "./App.css";
+import {PerformanceDetails} from './performance';
+import {streamAnswer, usePerformanceMode} from './streaming';
 
 
 const API = import.meta.env.VITE_API_URL || (location.port === "5173" ? "http://127.0.0.1:8000" : "");
@@ -105,6 +107,11 @@ function App() {
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
+  const [mode, changeMode] = usePerformanceMode();
+  const [stage, setStage] = useState('');
+  const [provisional, setProvisional] = useState('');
+  const [generating, setGenerating] = useState(false);
+  const generation = useRef(null);
   const [status, setStatus] = useState(null);
   const [notice, setNotice] = useState("");
   const [sidebar, setSidebar] = useState(false);
@@ -167,6 +174,7 @@ function App() {
     const data = await request("/api/conversations");
 
     setConversations(data.conversations || []);
+    setActiveChat(previous => previous ? (data.conversations || []).find(chat => chat.id === previous.id) || previous : null);
   }
 
 
@@ -546,8 +554,7 @@ function App() {
       !value ||
       busy ||
       submitting.current ||
-      historyLoading ||
-      !connected
+      historyLoading
     ) {
       return;
     }
@@ -562,6 +569,8 @@ function App() {
     submitting.current = true;
     setBusy(true);
     setNotice("");
+    setStage('Starting request');
+    setProvisional('');
 
     let chat = activeChat;
 
@@ -605,18 +614,16 @@ function App() {
 
       // SEND QUESTION TO PERSISTENT CHAT API
 
-      const result = await request(
-        `/api/conversations/${chat.id}/chat`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            question: value
-          })
-        }
-      );
+      const controller = new AbortController();
+      const requestId = crypto.randomUUID();
+      generation.current = {controller, requestId, chatId:chat.id};
+      setGenerating(true);
+      const result = await streamAnswer(API, `/api/conversations/${chat.id}/chat/stream`,
+        {question:value, mode, request_id:requestId}, controller, event => {
+          if (event.type === 'stage') setStage(event.stage);
+          if (event.type === 'token') setProvisional(previous => previous + event.text);
+          if (event.type === 'final') setProvisional('');
+        });
 
 
       // DISPLAY AI RESPONSE
@@ -626,6 +633,7 @@ function App() {
         {
           role: "assistant",
           content: result.answer,
+          performance: result.performance,
           sources: result.sources || []
         }
       ]);
@@ -640,7 +648,8 @@ function App() {
       }
 
     } catch (error) {
-      setNotice(error.message);
+      const stopped = generation.current?.controller.signal.aborted;
+      setNotice(stopped ? (generation.current.controller.signal.reason === 'timeout' ? 'Request timed out. Any completed response is restored below.' : 'Generation stopped. Any already completed response is restored below.') : error.message);
 
       if (chat) {
         try {
@@ -649,6 +658,9 @@ function App() {
           );
 
           setMessages(saved.messages || []);
+          const last = saved.messages || [];
+          if (last.at(-2)?.content === value && last.at(-1)?.role === 'assistant') setQuestion('');
+          else setQuestion(value);
 
         } catch {
           setNotice(
@@ -657,16 +669,27 @@ function App() {
         }
       }
 
-      setQuestion(value);
+      if (!chat) setQuestion(value);
 
     } finally {
       submitting.current = false;
+      generation.current = null;
+      setGenerating(false);
       setBusy(false);
+      setStage('');
+      setProvisional('');
     }
   }
 
   const missingSelected = (selected || []).filter(name =>
     !documents.some(doc => doc.document === name && doc.status === "indexed"));
+
+  function stopGeneration() {
+    const active = generation.current;
+    if (!active) return;
+    active.controller.abort('user');
+    request(`/api/conversations/${active.chatId}/requests/${active.requestId}/cancel`, {method:'POST'}).catch(() => {});
+  }
 
   // APPLICATION INTERFACE
 
@@ -980,6 +1003,12 @@ function App() {
 
           </div>
 
+          <select className="mode-select" aria-label="Performance mode" value={mode} disabled={busy} onChange={event => changeMode(event.target.value)}>
+            <option value="turbo">Turbo</option>
+            <option value="balanced">Balanced</option>
+            <option value="deep">Deep Analysis</option>
+          </select>
+
         </header>
 
 
@@ -1101,6 +1130,7 @@ function App() {
 
 
                     {/* RETRIEVED SOURCES */}
+                    <PerformanceDetails performance={message.performance} />
 
                     {message.sources?.length > 0 && (
 
@@ -1161,6 +1191,11 @@ function App() {
 
           {/* PROCESSING INDICATOR */}
 
+          {provisional && <div className="provisional" aria-label="Provisional response">
+            <strong>Provisional response · awaiting source validation</strong>
+            <div>{provisional}</div>
+          </div>}
+
           {busy && (
 
             <div className="loading">
@@ -1170,7 +1205,8 @@ function App() {
                 className="spinner"
               />
 
-              Processing locally...
+              {stage || 'Processing locally...'}
+              {generating && <button className="stop-generation" onClick={stopGeneration}>Stop generation</button>}
 
             </div>
 
@@ -1257,7 +1293,7 @@ function App() {
                   !question.trim() ||
                   busy ||
                   historyLoading ||
-                  !connected || missingSelected.length > 0 || selected?.length === 0
+                  missingSelected.length > 0 || selected?.length === 0
                 }
                 aria-label="Send question"
               >

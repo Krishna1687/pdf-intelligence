@@ -69,7 +69,7 @@ try {
     if (!(Test-Path -LiteralPath $Python)) {
         throw 'Virtual environment missing. Follow SETUP.md to create .venv and install requirements.'
     }
-    & $Python -c 'import fastapi, uvicorn, requests, multipart, pydantic, chromadb, langchain_text_splitters, pymupdf' 2>&1 | Out-Host
+    & $Python -c 'import fastapi, uvicorn, requests, httpx, multipart, pydantic, chromadb, langchain_text_splitters, pymupdf' 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Python dependencies unavailable. Follow SETUP.md; do not delete existing storage.' }
     if (!(Test-Path -LiteralPath $Runtime)) { New-Item -ItemType Directory -Path $Runtime | Out-Null }
 
@@ -109,7 +109,7 @@ try {
         } finally { Pop-Location }
     }
     $Health = Get-Json "$AppUrl/api/health"
-    if ($null -ne $Health -and ($Health.application -ne 'PDF Intelligence' -or $Health.version -ne '0.3.0')) {
+    if ($null -ne $Health -and ($Health.application -ne 'PDF Intelligence' -or $Health.version -ne '0.3.1')) {
         throw "Port $Port contains another or older backend. Stop it manually, then retry."
     }
     if ($null -eq $Health) {

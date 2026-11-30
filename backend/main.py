@@ -12,6 +12,7 @@ from services.vector_store import collection
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
+from typing import Literal
 from services.document_manager import registered_pdf, original_filename
 from services.pdf_parser import pdf_page_count, render_pdf_page
 
@@ -19,7 +20,7 @@ from services.pdf_parser import pdf_page_count, render_pdf_page
 app = FastAPI(
     title="PDF Intelligence API",
     description="Local AI-powered PDF assistant",
-    version="0.3.0"
+    version="0.3.1"
 )
 
 from services.document_manager import (
@@ -53,6 +54,7 @@ async def protect_local_writes(request, call_next):
 
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    mode: Literal['turbo', 'balanced', 'deep'] = 'balanced'
     documents: list[str] | None = Field(
         default=None,
         max_length=2
@@ -67,7 +69,7 @@ def home():
     return {
         "application": "PDF Intelligence",
         "status": "running",
-        "version": "0.3.0"
+        "version": "0.3.1"
     }
 
 
@@ -86,7 +88,7 @@ def health_check():
 
     return {
         "application": "PDF Intelligence",
-        "version": "0.3.0",
+        "version": "0.3.1",
         "backend": "running",
         "ollama": ollama_status,
         "indexed_chunks": collection.count()
@@ -107,7 +109,7 @@ def chat(request: ChatRequest):
     if not inference_lock.acquire(blocking=False):
         raise HTTPException(429, "Local AI is processing another request. Please wait.")
     try:
-        return ask_question(question, documents=request.documents)
+        return ask_question(question, documents=request.documents, mode=request.mode)
 
     except (ValueError, FileNotFoundError) as error:
         raise HTTPException(status_code=409, detail=str(error))

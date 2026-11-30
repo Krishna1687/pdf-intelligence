@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 import re
 from .paths import STORAGE
+from . import cache
 
 from .pdf_parser import extract_pdf_text
 from .chunking import create_chunks
@@ -41,6 +42,17 @@ def validate_documents(documents):
     for name in documents:
         registered_pdf(name)
     return documents
+
+
+def document_signature(documents):
+    names = documents if documents is not None else sorted(
+        file.name for file in UPLOAD_DIR.iterdir() if file.is_file() and not file.is_symlink() and file.suffix.lower() == '.pdf')
+    versions = []
+    for name in names:
+        path = UPLOAD_DIR / name
+        stat = path.stat()
+        versions.append((name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+    return (str(STORAGE), cache.revision(), tuple(versions))
 
 
 def upload_document(filename, content):
@@ -86,6 +98,7 @@ def upload_document(filename, content):
                 }
 
     file_path.write_bytes(content)
+    cache.invalidate()
 
     try:
         pages = extract_pdf_text(file_path)
@@ -103,7 +116,10 @@ def upload_document(filename, content):
             where={"document": stored_name}
         )
         file_path.unlink(missing_ok=True)
+        cache.invalidate()
         raise
+
+    cache.invalidate()
 
     return {
         "status": "success",
@@ -170,6 +186,7 @@ def delete_document(filename):
     )
 
     file_path.unlink()
+    cache.invalidate()
 
     return {
         "status": "success",

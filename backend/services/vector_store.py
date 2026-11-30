@@ -3,6 +3,8 @@ import chromadb
 import hashlib
 from .paths import STORAGE
 from .embeddings import generate_embedding
+from . import cache
+from .performance import cache_scope, current
 
 
 DB_PATH = STORAGE / "chroma"
@@ -21,6 +23,7 @@ collection = client.get_or_create_collection(
 
 
 def store_chunks(chunks):
+    cache.invalidate()
     for index, chunk in enumerate(chunks):
         embedding = generate_embedding(chunk["text"])
 
@@ -61,6 +64,13 @@ def search_documents(question, top_k=4, documents=None):
     if count == 0:
         return None
 
+    key = (cache_scope.get(), tuple(documents) if documents is not None else None, count, top_k, question)
+    cached = cache.retrieval.get(key)
+    if cached is not None:
+        if current.get():
+            current.get().values['retrieval_cached'] = True
+        return cached
+
     query_embedding = generate_embedding(
         question,
         is_query=True
@@ -68,7 +78,7 @@ def search_documents(question, top_k=4, documents=None):
 
     # Search all documents when none are selected.
     if documents is None:
-        return collection.query(
+        result = collection.query(
             query_embeddings=[query_embedding],
             n_results=min(top_k, count),
             include=[
@@ -77,6 +87,8 @@ def search_documents(question, top_k=4, documents=None):
                 "distances"
             ]
         )
+        cache.retrieval.put(key, result)
+        return result
 
     # Retrieve relevant chunks from each selected PDF.
     combined = {
@@ -108,10 +120,11 @@ def search_documents(question, top_k=4, documents=None):
             ]
         )
 
-        for key in combined:
-            combined[key][0].extend(
-                results[key][0]
+        for field in combined:
+            combined[field][0].extend(
+                results[field][0]
             )
 
+    cache.retrieval.put(key, combined)
     return combined
 
