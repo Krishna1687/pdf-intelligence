@@ -1,6 +1,6 @@
 
 import requests
-
+from conversation_api import router as conversation_router
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -29,7 +29,7 @@ app.add_middleware(
         "http://127.0.0.1:5173"
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "DELETE", "PATCH"],
     allow_headers=["*"]
 )
 
@@ -152,3 +152,4 @@ def remove_document(filename: str):
             status_code=400,
             detail=str(error)
         )
+app.include_router(conversation_router)

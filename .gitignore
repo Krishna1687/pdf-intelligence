@@ -7,3 +7,16 @@ dist/
 storage/
 *.db
 .pytest_cache/
+*.pdf
+*.sqlite*
+*.db-*
+*.gguf
+*.safetensors
+.env.*
+!.env.example
+.aws/
+*.pem
+*.key
+*.log
+.runtime/
+.test-storage/
