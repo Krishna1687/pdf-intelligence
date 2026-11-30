@@ -2,14 +2,13 @@
 import sqlite3
 import json
 
-from pathlib import Path
+from .paths import STORAGE
 from contextlib import contextmanager
 from uuid import uuid4
 from datetime import datetime, timezone
 
 
-ROOT = Path(__file__).resolve().parents[2]
-DB_PATH = ROOT / "storage" / "chat_history.db"
+DB_PATH = STORAGE / "chat_history.db"
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
@@ -64,6 +63,55 @@ def initialize_database():
             CREATE INDEX IF NOT EXISTS idx_messages_chat
             ON messages(conversation_id, id);
         """)
+        columns = {row["name"] for row in connection.execute("PRAGMA table_info(conversations)")}
+        if "documents" not in columns:
+            connection.execute("ALTER TABLE conversations ADD COLUMN documents TEXT DEFAULT NULL")
+        if "scope_version" not in columns:
+            connection.execute("ALTER TABLE conversations ADD COLUMN scope_version INTEGER NOT NULL DEFAULT 0")
+        message_columns = {row["name"] for row in connection.execute("PRAGMA table_info(messages)")}
+        if "scope_version" not in message_columns:
+            connection.execute("ALTER TABLE messages ADD COLUMN scope_version INTEGER NOT NULL DEFAULT 0")
+
+
+def decode_conversation(row):
+    if row is None:
+        return None
+    result = dict(row)
+    result["documents"] = json.loads(result["documents"]) if result["documents"] is not None else None
+    return result
+
+
+def get_conversation(conversation_id):
+    with get_connection() as connection:
+        return decode_conversation(connection.execute(
+            "SELECT * FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone())
+
+
+def set_documents(conversation_id, documents):
+    encoded = json.dumps(documents) if documents is not None else None
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE conversations SET documents = ?, scope_version = scope_version + 1, updated_at = ? WHERE id = ? AND documents IS NOT ?",
+            (encoded, timestamp(), conversation_id, encoded)
+        )
+    return get_conversation(conversation_id)
+
+
+def save_exchange(conversation_id, question, result, scope_version):
+    """Commit both messages and the initial title, or neither."""
+    now = timestamp()
+    with get_connection() as connection:
+        row = connection.execute("SELECT * FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+        if row is None or row["scope_version"] != scope_version:
+            raise ValueError("Conversation selection changed. Please retry your question.")
+        connection.executemany(
+            "INSERT INTO messages (conversation_id, role, content, sources, created_at, scope_version) VALUES (?, ?, ?, ?, ?, ?)",
+            [(conversation_id, "user", question, "[]", now, scope_version),
+             (conversation_id, "assistant", result["answer"], json.dumps(result["sources"]), now, scope_version)]
+        )
+        title = " ".join(question.split())[:60] if row["title"] == "New conversation" else row["title"]
+        connection.execute("UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?", (title, now, conversation_id))
 
 
 def create_conversation(title="New conversation"):
@@ -79,12 +127,7 @@ def create_conversation(title="New conversation"):
             VALUES (?, ?, ?, ?)
         """, (conversation_id, title, now, now))
 
-    return {
-        "id": conversation_id,
-        "title": title,
-        "created_at": now,
-        "updated_at": now
-    }
+    return get_conversation(conversation_id)
 
 
 def list_conversations():
@@ -96,7 +139,7 @@ def list_conversations():
             ORDER BY updated_at DESC
         """).fetchall()
 
-    return [dict(row) for row in rows]
+    return [decode_conversation(row) for row in rows]
 
 
 def save_message(
@@ -138,15 +181,15 @@ def save_message(
         """, (now, conversation_id))
 
 
-def get_messages(conversation_id):
+def get_messages(conversation_id, limit=None, scope_version=None):
 
     with get_connection() as connection:
 
         rows = connection.execute("""
             SELECT * FROM messages
-            WHERE conversation_id = ?
-            ORDER BY id ASC
-        """, (conversation_id,)).fetchall()
+            WHERE conversation_id = ? AND (? IS NULL OR scope_version = ?)
+            ORDER BY id DESC LIMIT ?
+        """, (conversation_id, scope_version, scope_version, limit if limit is not None else -1)).fetchall()[::-1]
 
     messages = []
 

@@ -1,7 +1,11 @@
 
 import requests
+import re
+import json
 
 from .vector_store import search_documents
+from .document_manager import validate_documents, original_filename
+from .evidence import compare_skill_sections
 
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
@@ -14,7 +18,8 @@ MAX_HISTORY_CHARACTERS = 600
 def call_ollama(
     system_prompt,
     user_prompt,
-    max_tokens=768
+    max_tokens=768,
+    response_format=None
 ):
 
     response = requests.post(
@@ -32,18 +37,55 @@ def call_ollama(
                 }
             ],
             "stream": False,
+            **({"format": response_format} if response_format else {}),
             "options": {
                 "temperature": 0.1,
                 "num_ctx": 4096,
                 "num_predict": max_tokens
             }
         },
-        timeout=300
+        timeout=(5, 180)
     )
 
     response.raise_for_status()
 
     return response.json()["message"]["content"].strip()
+
+
+def validate_answer(raw, sources):
+    """Validate IDs and literal evidence quotes without another inference call.
+
+    Exact quotes establish traceability, not semantic proof of all claims.
+    """
+    rejected = "The generated answer could not be validated against source references. Review these retrieved passages or rephrase the question."
+    try:
+        payload = json.loads(raw)
+        answer = payload["answer"].strip()
+        evidence = payload["evidence"]
+        if payload.get("insufficient_evidence") is True:
+            return "I could not establish an answer from the retrieved evidence. Check the original PDF for information outside these passages."
+        if not answer or not isinstance(evidence, list) or not evidence:
+            return rejected
+        verified = set()
+        normalize = lambda text: " ".join(text.casefold().split())
+        for item in evidence:
+            number, quote = item["source_id"], item["quote"]
+            if type(number) is not int or not 1 <= number <= len(sources) or not isinstance(quote, str):
+                return rejected
+            if len(normalize(quote)) < 4 or normalize(quote) not in normalize(sources[number - 1]["text"]):
+                return rejected
+            verified.add(number)
+        citations = {int(n) for n in re.findall(r"\[Source (\d+)\]", answer)}
+        if not citations.issubset(verified):
+            return rejected
+        # A model can omit prose markers even with schema-constrained output.
+        # Attach only IDs whose literal quotations have been checked above.
+        missing = verified - citations
+        if missing:
+            answer += "\n\nSources: " + " ".join(f"[Source {n}]" for n in sorted(missing))
+        return answer
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return rejected
 
 
 def format_history(history):
@@ -73,6 +115,9 @@ def format_history(history):
 
 
 def rewrite_question(question, history):
+    # Standalone queries need no second inference call.
+    if not re.search(r"\b(it|its|they|their|those|these|that|this|second|previous|above|more|also)\b", question, re.I):
+        return question
 
     conversation = format_history(history)
 
@@ -142,6 +187,9 @@ def ask_question(
     documents=None,
     history=None
 ):
+    documents = validate_documents(documents)
+    if documents == []:
+        return {"answer": "No documents are selected. Select PDFs or explicitly choose Search all documents.", "sources": []}
 
     conversation = format_history(history)
 
@@ -152,12 +200,9 @@ def ask_question(
         history
     )
 
-    print(f"Original question: {question}")
-    print(f"Retrieval query: {search_query}")
-
     top_k = (
-        2 if documents and len(documents) > 1
-        else 4
+        4 if documents and len(documents) > 1
+        else 8
     )
 
     results = search_documents(
@@ -178,15 +223,32 @@ def ask_question(
 
     context_parts = []
     sources = []
+    texts = results["documents"][0]
+    # Fair per-document allocation keeps both sides of comparisons in context.
+    groups = {}
+    for index, metadata in enumerate(results["metadatas"][0]):
+        if documents is not None and metadata["document"] not in documents:
+            raise ValueError("Retrieval returned evidence outside the selected documents.")
+        groups.setdefault(metadata["document"], []).append(index)
+    if documents and any(name not in groups for name in documents):
+        return {"answer": "Evidence is unavailable for one of the selected PDFs. A grounded comparison cannot be made.", "sources": []}
+    indices = []
+    while groups and len(indices) < 8:
+        for name in list(groups):
+            indices.append(groups[name].pop(0))
+            if not groups[name]:
+                del groups[name]
+            if len(indices) == 8:
+                break
 
-    for index, text in enumerate(
-        results["documents"][0]
-    ):
+    for index in indices:
+        text = texts[index][:900]
 
         metadata = results["metadatas"][0][index]
 
         source = {
             "document": metadata["document"],
+            "original_filename": original_filename(metadata["document"]),
             "page": metadata["page"],
             "text": text
         }
@@ -194,13 +256,16 @@ def ask_question(
         sources.append(source)
 
         context_parts.append(
-            f"[Source {index + 1}]\n"
-            f"Document: {metadata['document']}\n"
+            f"[Source {len(sources)}]\n"
+            f"Document: {original_filename(metadata['document'])}\n"
             f"Page: {metadata['page']}\n"
             f"Content: {text}"
         )
 
     context = "\n\n".join(context_parts)
+    comparison = compare_skill_sections(question, sources)
+    if comparison is not None:
+        return {"answer": comparison, "sources": sources}
 
     system_prompt = """
 You are PDF Intelligence, a private,
@@ -246,8 +311,18 @@ COMPARISON RULES:
     that the person lacks that skill.
 16. Do not invent relationships between
     unrelated skills.
+17. A brochure describes a course, never the resume owner's experience.
+18. Classify spoken languages separately from programming languages. A
+    certification is a credential, not evidence of employment or practice.
+19. Each factual bullet must cite the exact source that supports it. Do not
+    transfer claims between documents. Mark absent information as not stated.
 
 Keep answers clear, accurate and structured.
+Return JSON with answer (Markdown), insufficient_evidence (boolean), and
+evidence (an array of source_id and quote). Each quote must be an exact,
+contiguous excerpt copied from that source, with no ellipses. Cite each
+factual bullet with [Source N]. If evidence is insufficient, set
+insufficient_evidence to true. Do not invent or paraphrase quotations.
 """
 
     user_prompt = f"""
@@ -277,8 +352,24 @@ ANSWER:
     answer = call_ollama(
         system_prompt,
         user_prompt,
-        max_tokens=768
+        max_tokens=1000,
+        response_format={
+            "type": "object",
+            "properties": {
+                "answer": {"type": "string"},
+                "insufficient_evidence": {"type": "boolean"},
+                "evidence": {"type": "array", "items": {
+                    "type": "object", "properties": {
+                        "source_id": {"type": "integer", "enum": list(range(1, len(sources) + 1))},
+                        "quote": {"type": "string"}
+                    }, "required": ["source_id", "quote"], "additionalProperties": False
+                }}
+            },
+            "required": ["answer", "insufficient_evidence", "evidence"],
+            "additionalProperties": False
+        }
     )
+    answer = validate_answer(answer, sources)
 
     return {
         "answer": answer,

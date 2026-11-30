@@ -1,18 +1,25 @@
 
 import requests
-from conversation_api import router as conversation_router
-from fastapi import FastAPI, HTTPException, UploadFile, File
+from conversation_api import router as conversation_router, inference_lock
+from fastapi import FastAPI, HTTPException, UploadFile, File, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from services.rag_engine import ask_question
 from services.vector_store import collection
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
+from services.document_manager import registered_pdf, original_filename
+from services.pdf_parser import pdf_page_count, render_pdf_page
 
 
 app = FastAPI(
     title="PDF Intelligence API",
     description="Local AI-powered PDF assistant",
-    version="1.0.0"
+    version="0.3.0"
 )
 
 from services.document_manager import (
@@ -32,6 +39,16 @@ app.add_middleware(
     allow_methods=["GET", "POST", "DELETE", "PATCH"],
     allow_headers=["*"]
 )
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+
+@app.middleware("http")
+async def protect_local_writes(request, call_next):
+    origin = request.headers.get("origin")
+    allowed = {"http://127.0.0.1:5173", "http://localhost:5173", str(request.base_url).rstrip('/')}
+    if request.method in {"POST", "PATCH", "DELETE"} and origin and origin not in allowed:
+        return JSONResponse({"detail": "This local API does not accept writes from external websites."}, status_code=403)
+    return await call_next(request)
 
 
 class ChatRequest(BaseModel):
@@ -44,10 +61,13 @@ class ChatRequest(BaseModel):
 
 @app.get("/")
 def home():
+    index = Path(__file__).resolve().parents[1] / "frontend" / "dist" / "index.html"
+    if index.is_file():
+        return FileResponse(index)
     return {
         "application": "PDF Intelligence",
         "status": "running",
-        "version": "1.0.0"
+        "version": "0.3.0"
     }
 
 
@@ -65,6 +85,8 @@ def health_check():
         ollama_status = "disconnected"
 
     return {
+        "application": "PDF Intelligence",
+        "version": "0.3.0",
         "backend": "running",
         "ollama": ollama_status,
         "indexed_chunks": collection.count()
@@ -82,11 +104,16 @@ def chat(request: ChatRequest):
             detail="Question cannot be empty."
         )
 
+    if not inference_lock.acquire(blocking=False):
+        raise HTTPException(429, "Local AI is processing another request. Please wait.")
     try:
-        return ask_question(
-    question,
-    documents=request.documents
-)
+        return ask_question(question, documents=request.documents)
+
+    except (ValueError, FileNotFoundError) as error:
+        raise HTTPException(status_code=409, detail=str(error))
+
+    except requests.Timeout as error:
+        raise HTTPException(504, "Local AI timed out. Try a narrower question.") from error
 
     except requests.RequestException:
         raise HTTPException(
@@ -99,6 +126,8 @@ def chat(request: ChatRequest):
             status_code=500,
             detail="Unable to process the question."
         )
+    finally:
+        inference_lock.release()
 
 @app.post("/api/documents/upload")
 def upload_pdf(file: UploadFile = File(...)):
@@ -116,6 +145,9 @@ def upload_pdf(file: UploadFile = File(...)):
             status_code=400,
             detail=str(error)
         )
+
+    except requests.RequestException as error:
+        raise HTTPException(503, "Ollama is unavailable or embedding timed out. Upload was rolled back; retry after checking Ollama.") from error
 
     except Exception:
         raise HTTPException(
@@ -153,3 +185,45 @@ def remove_document(filename: str):
             detail=str(error)
         )
 app.include_router(conversation_router)
+
+
+@app.get("/api/documents/{document_id}/file")
+def view_document(document_id: str):
+    try:
+        path = registered_pdf(document_id)
+        return FileResponse(path, media_type="application/pdf",
+                            filename=original_filename(document_id), content_disposition_type="inline",
+                            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@app.get("/api/documents/{document_id}/info")
+def document_info(document_id: str):
+    try:
+        path = registered_pdf(document_id)
+        return {"document": document_id, "original_filename": original_filename(document_id),
+                "page_count": pdf_page_count(path)}
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+@app.get("/api/documents/{document_id}/pages/{page_number}")
+def document_page(document_id: str, page_number: int, zoom: int = Query(default=100, ge=50, le=200)):
+    try:
+        data = render_pdf_page(registered_pdf(document_id), page_number, zoom)
+        return Response(data, media_type="image/png", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(404, str(error)) from error
+
+
+DIST = Path(__file__).resolve().parents[1] / "frontend" / "dist"
+if DIST.is_dir():
+    # API routes precede the build. No storage directory is exposed.
+    app.mount("/", StaticFiles(directory=DIST, html=True), name="frontend")

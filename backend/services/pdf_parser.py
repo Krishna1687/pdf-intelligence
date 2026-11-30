@@ -1,12 +1,15 @@
 
 import pymupdf
 from pathlib import Path
+from threading import Lock
+
+PDF_LOCK = Lock()
 
 
 def extract_pdf_text(file_path):
     pages = []
 
-    with pymupdf.open(file_path) as document:
+    with PDF_LOCK, pymupdf.open(file_path) as document:
         for page_number, page in enumerate(document, start=1):
             text = page.get_text().strip()
 
@@ -18,3 +21,21 @@ def extract_pdf_text(file_path):
                 })
 
     return pages
+
+
+def pdf_page_count(file_path):
+    with PDF_LOCK, pymupdf.open(file_path) as document:
+        return len(document)
+
+
+def render_pdf_page(file_path, page_number, zoom=100):
+    # One bounded raster at a time; no whole-PDF rasterization or extra assets.
+    with PDF_LOCK, pymupdf.open(file_path) as document:
+        if not 1 <= page_number <= len(document):
+            raise ValueError("PDF page is out of range.")
+        page = document[page_number - 1]
+        width, height = page.rect.width, page.rect.height
+        if width <= 0 or height <= 0:
+            raise ValueError("This PDF page has invalid dimensions.")
+        scale = min(zoom / 100, 2400 / max(width, height), (4_000_000 / (width * height)) ** 0.5)
+        return page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False).tobytes("png")

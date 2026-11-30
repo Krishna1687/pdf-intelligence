@@ -28,13 +28,24 @@ import remarkGfm from "remark-gfm";
 import "./App.css";
 
 
-const API = "http://127.0.0.1:8000";
+const API = import.meta.env.VITE_API_URL || (location.port === "5173" ? "http://127.0.0.1:8000" : "");
 
 const ACTIVE_CHAT_KEY = "pdf-intelligence-active-chat";
 
 
 async function request(path, options = {}) {
-  const response = await fetch(API + path, options);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.method === "POST" ? 600000 : 15000);
+  let response;
+  try {
+    response = await fetch(API + path, { ...options, signal: controller.signal });
+  } catch (error) {
+    throw new Error(error.name === "AbortError"
+      ? "The request timed out. Reopen the chat to check whether it completed."
+      : "Cannot reach the local backend. Start PDF Intelligence and retry.");
+  } finally {
+    clearTimeout(timer);
+  }
 
   let data;
 
@@ -90,7 +101,7 @@ function App() {
   // APPLICATION STATE
 
   const [documents, setDocuments] = useState([]);
-  const [selected, setSelected] = useState([]);
+  const [selected, setSelected] = useState(null);
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
@@ -104,6 +115,12 @@ function App() {
   const [activeChat, setActiveChat] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(true);
 
+  const [viewer, setViewer] = useState(null);
+  const [viewerExpanded, setViewerExpanded] = useState(false);
+  const [pageLoading, setPageLoading] = useState(false);
+  const [pageError, setPageError] = useState("");
+  const viewerRequest = useRef(0);
+  const submitting = useRef(false);
   const fileInput = useRef(null);
   const bottom = useRef(null);
 
@@ -124,17 +141,6 @@ function App() {
       const docs = library.documents || [];
 
       setDocuments(docs);
-
-      setSelected(previous =>
-        previous.filter(name =>
-          docs.some(
-            doc =>
-              doc.document === name &&
-              doc.status === "indexed"
-          )
-        )
-      );
-
     } catch {
       setStatus(null);
     }
@@ -142,11 +148,9 @@ function App() {
 
 
   useEffect(() => {
-    refresh();
-
+    const initial = setTimeout(refresh, 0);
     const timer = setInterval(refresh, 15000);
-
-    return () => clearInterval(timer);
+    return () => { clearTimeout(initial); clearInterval(timer); };
   }, []);
 
 
@@ -197,6 +201,7 @@ function App() {
           if (cancelled) return;
 
           setActiveChat(details.conversation);
+          setSelected(details.conversation.documents);
           setMessages(details.messages || []);
 
         } else {
@@ -233,6 +238,8 @@ function App() {
     if (busy || historyLoading) return;
 
     setActiveChat(null);
+    setSelected(null);
+    setViewer(null);
     setMessages([]);
     setQuestion("");
     setNotice("");
@@ -255,6 +262,8 @@ function App() {
       );
 
       setActiveChat(data.conversation);
+      setSelected(data.conversation.documents);
+      setViewer(null);
       setMessages(data.messages || []);
       setQuestion("");
       setNotice("");
@@ -345,6 +354,8 @@ function App() {
 
       if (activeChat?.id === chatId) {
         setActiveChat(null);
+    setSelected(null);
+    setViewer(null);
         setMessages([]);
         setQuestion("");
 
@@ -366,24 +377,72 @@ function App() {
 
   // SELECT DOCUMENTS
 
-  function toggleDocument(name) {
-    if (busy) return;
-
-    if (selected.includes(name)) {
-      setSelected(previous =>
-        previous.filter(item => item !== name)
-      );
-
-    } else if (selected.length < 2) {
-      setSelected(previous => [...previous, name]);
-
-    } else {
-      setNotice(
-        "Select a maximum of two documents."
-      );
+  async function persistSelection(next) {
+    if (busy || historyLoading || submitting.current) return;
+    submitting.current = true;
+    setBusy(true);
+    try {
+      let chat;
+      if (activeChat) {
+        const result = await request(`/api/conversations/${activeChat.id}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ documents: next })
+        });
+        chat = result.conversation;
+      } else {
+        chat = await request("/api/conversations", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ documents: next })
+        });
+      }
+      setActiveChat(chat);
+      setSelected(chat.documents);
+      localStorage.setItem(ACTIVE_CHAT_KEY, chat.id);
+      await refreshConversations();
+    } catch (error) {
+      setNotice(error.message);
+    } finally {
+      submitting.current = false;
+      setBusy(false);
     }
   }
 
+  function toggleDocument(name) {
+    const current = selected || [];
+    if (current.includes(name)) {
+      persistSelection(current.filter(item => item !== name));
+    } else if (current.length < 2) {
+      persistSelection([...current, name]);
+    } else {
+      setNotice("Select a maximum of two documents.");
+    }
+  }
+
+  async function openSource(source) {
+    const requestId = ++viewerRequest.current;
+    const doc = documents.find(item => item.document === source.document);
+    if (!doc || doc.status !== "indexed") {
+      setNotice("This source PDF is unavailable in the local library.");
+      return;
+    }
+    try {
+      const info = await request(`/api/documents/${encodeURIComponent(source.document)}/info`);
+      if (requestId !== viewerRequest.current) return;
+      setPageError("");
+      setPageLoading(!(viewer?.document === source.document && viewer?.page === source.page && viewer?.zoom === 100));
+      setViewer({ document: source.document, page: Math.min(info.page_count, Math.max(1, source.page || 1)), pageCount: info.page_count, zoom: 100 });
+      setSidebar(false);
+    } catch (error) {
+      if (requestId === viewerRequest.current) setNotice(error.message);
+    }
+  }
+
+  function updateViewer(changes) {
+    if (Object.entries(changes).every(([key, value]) => viewer[key] === value)) return;
+    setPageLoading(true);
+    setPageError("");
+    setViewer(previous => ({ ...previous, ...changes }));
+  }
 
   // UPLOAD PDF
 
@@ -462,9 +521,8 @@ function App() {
         }
       );
 
-      setSelected(previous =>
-        previous.filter(item => item !== name)
-      );
+      // Keep unavailable saved identifiers: never silently broaden the scope.
+      if (viewer?.document === name) setViewer(null);
 
       setNotice("Document deleted.");
 
@@ -487,6 +545,7 @@ function App() {
     if (
       !value ||
       busy ||
+      submitting.current ||
       historyLoading ||
       !connected
     ) {
@@ -500,6 +559,7 @@ function App() {
       return;
     }
 
+    submitting.current = true;
     setBusy(true);
     setNotice("");
 
@@ -518,7 +578,8 @@ function App() {
               "Content-Type": "application/json"
             },
             body: JSON.stringify({
-              title: value.slice(0, 60)
+              title: "New conversation",
+              documents: selected
             })
           }
         );
@@ -552,10 +613,7 @@ function App() {
             "Content-Type": "application/json"
           },
           body: JSON.stringify({
-            question: value,
-            documents: selected.length
-              ? selected
-              : null
+            question: value
           })
         }
       );
@@ -602,10 +660,13 @@ function App() {
       setQuestion(value);
 
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
 
+  const missingSelected = (selected || []).filter(name =>
+    !documents.some(doc => doc.document === name && doc.status === "indexed"));
 
   // APPLICATION INTERFACE
 
@@ -786,7 +847,7 @@ function App() {
             <div
               key={doc.document}
               className={`document ${
-                selected.includes(doc.document)
+                (selected || []).includes(doc.document)
                   ? "selected"
                   : ""
               }`}
@@ -795,9 +856,9 @@ function App() {
               <input
                 type="checkbox"
                 aria-label={`Select ${displayName(doc.document)}`}
-                checked={selected.includes(doc.document)}
+                checked={(selected || []).includes(doc.document)}
                 disabled={
-                  busy ||
+                  busy || historyLoading ||
                   doc.status !== "indexed"
                 }
                 onChange={() =>
@@ -812,7 +873,7 @@ function App() {
 
               <div className="document-info">
 
-                <strong title={doc.document}>
+                <strong title={displayName(doc.document)} onClick={() => openSource({ document: doc.document, page: 1 })}>
                   {displayName(doc.document)}
                 </strong>
 
@@ -828,6 +889,7 @@ function App() {
                     : "chunks"}
                 </small>
 
+                <button className="open-pdf" onClick={() => openSource({ document: doc.document, page: 1 })}>Open PDF</button>
                 <small>{doc.status}</small>
 
               </div>
@@ -852,8 +914,8 @@ function App() {
 
         <button
           className="clear-selection"
-          disabled={busy}
-          onClick={() => setSelected([])}
+          disabled={busy || historyLoading}
+          onClick={() => persistSelection(null)}
         >
           Search all documents
         </button>
@@ -878,7 +940,7 @@ function App() {
 
       {/* MAIN WORKSPACE */}
 
-      <main className="main-panel">
+      <main className={`main-panel ${viewer && viewerExpanded ? "viewer-focus" : ""}`}>
 
         <header className="topbar">
 
@@ -923,6 +985,11 @@ function App() {
 
         {/* CHAT CONTENT */}
 
+        {missingSelected.length > 0 && <div className="scope-warning" role="alert">
+          Selected PDFs unavailable: {missingSelected.map(displayName).join(", ")}. Select available PDFs or explicitly search all.
+          <button className="citation" disabled={busy || historyLoading} onClick={() => persistSelection(selected.filter(name => !missingSelected.includes(name)))}>Remove unavailable selections</button>
+        </div>}
+        {selected?.length === 0 && <div className="scope-warning">No PDFs selected. Choose PDFs or Search all documents.</div>}
         <section className="chat-area">
 
           {historyLoading ? (
@@ -1019,12 +1086,15 @@ function App() {
                         remarkPlugins={[remarkGfm]}
                         components={{
                           img: () => null,
-                          a: ({ children }) => (
-                            <span>{children}</span>
-                          )
+                          a: ({ children, href }) => {
+                            const match = /^#source-(\d+)$/.exec(href || "");
+                            const source = match && message.sources?.[Number(match[1]) - 1];
+                            return source ? <button className="citation" onClick={() => openSource(source)}>{children}</button> : <span>{children}</span>;
+                          }
                         }}
                       >
-                        {message.content || ""}
+                        {(message.content || "").replace(/\[Source (\d+)\](?!\()/g, (label, n) =>
+                          message.sources?.[Number(n) - 1] ? `[Source ${n}](#source-${n})` : label)}
                       </ReactMarkdown>
 
                     </div>
@@ -1063,9 +1133,9 @@ function App() {
                                 )}
                               </strong>
 
-                              <span>
-                                Page {source.page}
-                              </span>
+                              <button className="citation" onClick={() => openSource(source)}>
+                                Open page {source.page}
+                              </button>
 
                               <p>{source.text}</p>
 
@@ -1174,9 +1244,8 @@ function App() {
 
                 <FileText size={15} />
 
-                {selected.length
-                  ? `${selected.length} selected`
-                  : "All indexed documents"}
+                {selected === null ? "Searching all indexed documents"
+                  : selected.length ? `${selected.length} selected PDFs only` : "No PDFs selected"}
 
               </span>
 
@@ -1188,7 +1257,7 @@ function App() {
                   !question.trim() ||
                   busy ||
                   historyLoading ||
-                  !connected
+                  !connected || missingSelected.length > 0 || selected?.length === 0
                 }
                 aria-label="Send question"
               >
@@ -1215,7 +1284,7 @@ function App() {
 
           <p className="disclaimer">
             Conversations are saved locally.
-            Questions are currently independent.
+            Follow-up memory stays within this chat and document scope.
             Verify AI answers against the
             original documents.
           </p>
@@ -1223,7 +1292,29 @@ function App() {
         </footer>
 
       </main>
-
+      {viewer && <aside className={`pdf-panel ${viewerExpanded ? "expanded" : ""}`} aria-label="PDF viewer">
+        <div className="pdf-toolbar">
+          <strong>{displayName(viewer.document)}</strong>
+          <button onClick={() => setViewerExpanded(value => !value)}>{viewerExpanded ? "Split view" : "Expand"}</button>
+          <button aria-label="Close PDF viewer" onClick={() => { viewerRequest.current++; setViewer(null); }}><X size={16} /></button>
+        </div>
+        <div className="pdf-toolbar">
+          <button disabled={viewer.page <= 1} onClick={() => updateViewer({ page: viewer.page - 1 })}>Previous</button>
+          <label>Page <input aria-label="PDF page" type="number" min="1" max={viewer.pageCount} value={viewer.page} onChange={e => updateViewer({ page: Math.max(1, Math.min(viewer.pageCount, Number(e.target.value) || 1)) })} /> / {viewer.pageCount}</label>
+          <button disabled={viewer.page >= viewer.pageCount} onClick={() => updateViewer({ page: viewer.page + 1 })}>Next</button>
+          <select aria-label="PDF zoom" value={viewer.zoom} onChange={e => updateViewer({ zoom: Number(e.target.value) })}>
+            {[50, 75, 100, 125, 150, 200].map(zoom => <option key={zoom} value={zoom}>{zoom}%</option>)}
+          </select>
+        </div>
+        {pageLoading && <div className="loading" role="status">Rendering page {viewer.page}...</div>}
+        {pageError && <div className="scope-warning" role="alert">{pageError}</div>}
+        <div className="pdf-canvas">
+          <img key={`${viewer.document}:${viewer.page}:${viewer.zoom}`} alt={`${displayName(viewer.document)}, page ${viewer.page}`}
+            src={`${API}/api/documents/${encodeURIComponent(viewer.document)}/pages/${viewer.page}?zoom=${viewer.zoom}`}
+            onLoad={() => setPageLoading(false)} onError={() => { setPageLoading(false); setPageError("Unable to render this PDF page. Try opening the original PDF."); }} />
+        </div>
+        <small>Rendered locally, one page at a time. <a href={`${API}/api/documents/${encodeURIComponent(viewer.document)}/file#page=${viewer.page}`} target="_blank" rel="noreferrer">Open original PDF</a></small>
+      </aside>}
     </div>
   );
 }

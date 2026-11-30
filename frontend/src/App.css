@@ -6,6 +6,31 @@
   background: #0b1016;
 }
 
+.open-pdf, .citation, .pdf-toolbar button {
+  background: #203b2f;
+  color: #91e5b6;
+  border: 1px solid #477a60;
+  border-radius: 5px;
+  padding: 4px 7px;
+  font-size: 12px;
+}
+.scope-warning { padding: 10px 20px; color: #ffce90; background: #342a20; font-size: 12px; }
+.pdf-panel { width: 44%; min-width: 320px; display: flex; flex-direction: column; border-left: 1px solid #344a51; background: #111923; }
+.pdf-panel.expanded { flex: 1; width: auto; }
+.viewer-focus { display: none; }
+.pdf-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px; }
+.pdf-toolbar strong { flex: 1; overflow-wrap: anywhere; font-size: 13px; min-width: 80px; }
+.pdf-toolbar input { width: 65px; }
+.pdf-toolbar input, .pdf-toolbar select { background: #19252f; border: 1px solid #477a60; border-radius: 4px; color: #e7edf3; padding: 4px; }
+.pdf-canvas { flex: 1; min-height: 0; overflow: auto; background: #242a30; padding: 12px; }
+.pdf-canvas img { display: block; margin: 0 auto; max-width: none; background: white; box-shadow: 0 4px 15px #0006; }
+.pdf-panel > small { padding: 8px; font-size: 11px; color: #95a7b5; }
+.pdf-panel a { color: #91e5b6; }
+@media (max-width: 1100px) {
+  .pdf-panel { position: fixed; inset: 0 0 0 auto; width: min(650px, 100vw); z-index: 18; }
+  .pdf-panel.expanded { width: 100vw; }
+}
+
 .sidebar {
   width: 300px;
   flex-shrink: 0;

@@ -1,12 +1,11 @@
 
 import chromadb
 import hashlib
-from pathlib import Path
+from .paths import STORAGE
 from .embeddings import generate_embedding
 
 
-ROOT = Path(__file__).resolve().parents[2]
-DB_PATH = ROOT / "storage" / "chroma"
+DB_PATH = STORAGE / "chroma"
 
 client = chromadb.PersistentClient(
     path=str(DB_PATH),
@@ -54,6 +53,8 @@ def store_chunks(chunks):
 
 
 def search_documents(question, top_k=4, documents=None):
+    if documents == []:
+        return None
 
     count = collection.count()
 
@@ -66,7 +67,7 @@ def search_documents(question, top_k=4, documents=None):
     )
 
     # Search all documents when none are selected.
-    if not documents:
+    if documents is None:
         return collection.query(
             query_embeddings=[query_embedding],
             n_results=min(top_k, count),
@@ -88,13 +89,13 @@ def search_documents(question, top_k=4, documents=None):
 
         records = collection.get(
             where={"document": document},
-            include=[]
+            include=[], limit=top_k
         )
 
         document_count = len(records["ids"])
 
         if document_count == 0:
-            continue
+            raise ValueError("A selected document is no longer indexed. Update the selection.")
 
         results = collection.query(
             query_embeddings=[query_embedding],

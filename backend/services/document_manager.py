@@ -1,23 +1,53 @@
 
 import hashlib
 from pathlib import Path
+import re
+from .paths import STORAGE
 
 from .pdf_parser import extract_pdf_text
 from .chunking import create_chunks
 from .vector_store import store_chunks, collection
 
 
-ROOT = Path(__file__).resolve().parents[2]
-UPLOAD_DIR = ROOT / "storage" / "uploads"
+UPLOAD_DIR = STORAGE / "uploads"
 
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_FILE_SIZE = 20 * 1024 * 1024
 
 
+def original_filename(name):
+    return re.sub(r"^[a-f0-9]{16}_", "", name)
+
+
+def registered_pdf(name):
+    if not name or name != Path(name).name or "/" in name or "\\" in name or not name.lower().endswith(".pdf"):
+        raise ValueError("Invalid document identifier.")
+    path = UPLOAD_DIR / name
+    if path.is_symlink() or path.resolve().parent != UPLOAD_DIR.resolve() or not path.is_file():
+        raise FileNotFoundError("Document is unavailable. Update the selection.")
+    records = collection.get(where={"document": name}, include=[], limit=1)
+    if not records["ids"]:
+        raise FileNotFoundError("Document is not indexed. Update the selection.")
+    return path
+
+
+def validate_documents(documents):
+    # NULL explicitly means all; [] explicitly means none.
+    if documents is None:
+        return None
+    if len(documents) > 2 or len(documents) != len(set(documents)):
+        raise ValueError("Select up to two distinct documents.")
+    for name in documents:
+        registered_pdf(name)
+    return documents
+
+
 def upload_document(filename, content):
 
-    filename = Path(filename).name
+    filename = Path(filename.replace("\\", "/")).name
+    if len(filename) > 180 or any(ord(c) < 32 or c in '<>:"|?*' for c in filename):
+        raise ValueError("Unsupported PDF filename.")
 
     if not filename.lower().endswith(".pdf"):
         raise ValueError("Only PDF files are allowed.")
@@ -32,16 +62,20 @@ def upload_document(filename, content):
 
     stored_name = f"{file_hash[:16]}_{filename}"
     file_path = UPLOAD_DIR / stored_name
+    if file_path.is_symlink() or file_path.resolve().parent != UPLOAD_DIR.resolve():
+        raise ValueError("Invalid document path.")
 
     # Check for duplicate content.
-    for existing in UPLOAD_DIR.glob("*.pdf"):
+    for existing in UPLOAD_DIR.iterdir():
+        if existing.suffix.lower() != ".pdf" or existing.is_symlink():
+            continue
         if hashlib.sha256(
             existing.read_bytes()
         ).hexdigest() == file_hash:
 
             records = collection.get(
                 where={"document": existing.name},
-                include=["metadatas"]
+                include=[], limit=1
             )
 
             if records["ids"]:
@@ -84,7 +118,9 @@ def list_documents():
 
     documents = []
 
-    for file in UPLOAD_DIR.glob("*.pdf"):
+    for file in UPLOAD_DIR.iterdir():
+        if file.suffix.lower() != ".pdf" or file.is_symlink() or not file.is_file():
+            continue
 
         records = collection.get(
             where={"document": file.name},
@@ -98,6 +134,7 @@ def list_documents():
 
         documents.append({
             "document": file.name,
+            "original_filename": original_filename(file.name),
             "size_bytes": file.stat().st_size,
             "pages_with_text": len(pages),
             "chunks": len(records["ids"]),
@@ -112,6 +149,8 @@ def list_documents():
 
 
 def delete_document(filename):
+    if "/" in filename or "\\" in filename:
+        raise ValueError("Invalid filename.")
 
     if filename != Path(filename).name:
         raise ValueError("Invalid filename.")
@@ -120,6 +159,8 @@ def delete_document(filename):
         raise ValueError("Invalid file type.")
 
     file_path = UPLOAD_DIR / filename
+    if file_path.is_symlink() or file_path.resolve().parent != UPLOAD_DIR.resolve():
+        raise ValueError("Invalid document path.")
 
     if not file_path.is_file():
         raise FileNotFoundError("Document not found.")
