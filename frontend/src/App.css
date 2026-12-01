@@ -16,6 +16,9 @@
 .learning-controls fieldset { border:1px solid #344a51; margin-bottom:16px; max-height:180px; overflow:auto; }
 .learning-controls fieldset label { display:flex; gap:8px; padding:6px; overflow-wrap:anywhere; }
 .learning-controls select { margin:8px; padding:7px; color:#e7edf3; background:#19252f; border:1px solid #477a60; border-radius:5px; }
+.learning-controls > label { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; }
+.learning-controls select { max-width:100%; min-width:0; margin:4px 0; }
+.learning-controls fieldset { min-width:0; }
 .learning-actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
 .learning-workspace button:disabled { opacity:.5; cursor:default; }
 .learning-progress { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:16px 0; }

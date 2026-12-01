@@ -1,5 +1,7 @@
 # Autonomous upgrade development record
 
+**Current local work: v0.4.1 Hybrid Learning.** Fast Mode remains extractive; Deep Learning adds explicit semantic actions through the existing local model. v0.4.0 is checkpointed at `81e8464`, tag `checkpoint/learning-foundation-20261201`. See [HYBRID_LEARNING.md](HYBRID_LEARNING.md) for grounding, bounded generation, tests, timings and pending visual acceptance. Earlier records below are historical.
+
 **Current local foundation: v0.4.0 Learning Intelligence.** P0 is finalized in commit `9eacf44`, tag `checkpoint/p0-stable-20261201`. See [LEARNING_FOUNDATION.md](LEARNING_FOUNDATION.md) for the page-aware extractive learning architecture, tests, measured performance, limitations and manual UI acceptance gate. Learning changes remain separate from that stable checkpoint. The older milestone records below are historical.
 
 **P0 stability acceptance, 1 December 2026:** see [P0_STABILITY_REPORT.md](P0_STABILITY_REPORT.md) for confirmed fixes, 31 backend regressions, 3 frontend tests, 34 real synthetic acceptance checks, performance comparisons and the review gate before v0.4.0. The application version remains 0.3.1; no release or Learning Intelligence implementation was started.

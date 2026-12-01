@@ -4,6 +4,10 @@ import remarkGfm from 'remark-gfm';
 
 export default function LearningWorkspace({api, documents, selected, selectDocuments, openSource, setBusy, busy}) {
   const [mode, setMode] = useState('quick');
+  const [learningMode,setLearningMode] = useState('fast');
+  const [level,setLevel] = useState('beginner');
+  const [concept,setConcept] = useState('');
+  const [conceptPool,setConceptPool] = useState({scope:'',items:[]});
   const [result, setResult] = useState(null);
   const [status, setStatus] = useState(null);
   const [error, setError] = useState('');
@@ -34,9 +38,12 @@ export default function LearningWorkspace({api, documents, selected, selectDocum
       setResult(null);
       setStatus(null);
       setError('');
+      setConcept('');
+      setConceptPool({scope:'',items:[]});
     }
   }, [scope]);
   const missing = (selected || []).some(name => !documents.some(doc => doc.document === name && doc.status === 'indexed'));
+  const conceptOptions = conceptPool.scope === scope ? conceptPool.items : [];
 
   async function generate(kind) {
     if (active.current || busy || !selected?.length || missing) return;
@@ -58,7 +65,14 @@ export default function LearningWorkspace({api, documents, selected, selectDocum
         const state = await request(`/api/learning/jobs/${task.id}`);
         if (!mounted.current || active.current !== task) return;
         setStatus(state);
-        if (state.status === 'complete') {setResult({...state.result, scope:task.scope}); finish();}
+        if (state.status === 'complete') {
+          setResult({...state.result, scope:task.scope});
+          if (state.result.concepts) {
+            setConceptPool({scope:task.scope,items:state.result.concepts});
+            setConcept(previous => state.result.concepts.some(item => item.label === previous) ? previous : state.result.concepts[0]?.label || '');
+          }
+          finish();
+        }
         else if (state.status === 'error') {setError(state.error); finish();}
         else if (state.status === 'cancelled') {setError('Learning task cancelled. No partial artifact was displayed.'); finish();}
         else task.timer = setTimeout(poll, 250);
@@ -69,7 +83,7 @@ export default function LearningWorkspace({api, documents, selected, selectDocum
       }
     }
     try {
-      const created = await request('/api/learning/jobs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({documents:selected, kind, mode})});
+      const created = await request('/api/learning/jobs', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({documents:selected, kind, mode, learning_mode:kind === 'concepts' ? 'fast' : learningMode, level, concept})});
       task.id = created.id;
       if (task.cancelRequested) await request(`/api/learning/jobs/${task.id}/cancel`, {method:'POST'});
       if (!mounted.current) {
@@ -110,14 +124,27 @@ export default function LearningWorkspace({api, documents, selected, selectDocum
       </fieldset>
       {!selected?.length && <p role="status">Choose one or two documents. Learning uses an explicit selection.</p>}
       {missing && <p role="alert">A selected PDF is unavailable. Update the document selection.</p>}
+      <label>Learning mode <select aria-label="Learning mode" value={learningMode} disabled={busy} onChange={event => setLearningMode(event.target.value)}>
+        <option value="fast">Fast Mode</option><option value="deep">Deep Learning Mode</option>
+      </select></label>
+      <p>{learningMode === 'fast' ? 'Direct extraction · no model generation.' : 'Local AI runs only when you choose an action. Deep tasks can take several minutes; facts and explanatory interpretations are labeled separately.'}</p>
+      <label>Explanation level <select aria-label="Explanation level" value={level} disabled={busy || learningMode === 'fast'} onChange={event => setLevel(event.target.value)}>
+        <option value="beginner">Beginner</option><option value="intermediate">Intermediate</option><option value="advanced">Advanced</option>
+      </select></label>
       <label>Summary mode <select aria-label="Summary mode" value={mode} disabled={busy} onChange={event => setMode(event.target.value)}>
         <option value="quick">Quick overview</option><option value="detailed">Detailed summary</option><option value="sections">Section-wise summary</option>
       </select></label>
       <div className="learning-actions">
-        <button disabled={busy || !selected?.length || missing} onClick={() => generate('summary')}>Generate Summary</button>
+        <button disabled={busy || !selected?.length || missing} onClick={() => generate('summary')}>{learningMode === 'deep' ? 'Semantic Summary' : 'Generate Summary'}</button>
         <button disabled={busy || !selected?.length || missing} onClick={() => generate('concepts')}>Extract Key Concepts</button>
-        <button disabled={busy || !selected?.length || missing} onClick={() => generate('notes')}>Generate Study Notes</button>
+        <button disabled={busy || !selected?.length || missing} onClick={() => generate('notes')}>{learningMode === 'deep' ? 'Intelligent Study Notes' : 'Generate Study Notes'}</button>
+        {learningMode === 'deep' && <button disabled={busy || !selected?.length || missing} onClick={() => generate('relationships')}>Concept Relationships</button>}
       </div>
+      <label>Extracted concept <select aria-label="Extracted concept" value={conceptOptions.some(item => item.label === concept) ? concept : ''} disabled={busy || !conceptOptions.length} onChange={event => setConcept(event.target.value)}>
+        <option value="">Extract key concepts first</option>
+        {conceptOptions.map(item => <option key={item.label} value={item.label}>{item.label}</option>)}
+      </select></label>
+      <button className="citation" disabled={busy || learningMode !== 'deep' || !conceptOptions.some(item => item.label === concept) || missing} onClick={() => generate('explain')}>Explain Concept</button>
     </div>
     {running && <div className="learning-progress" role="status">
       <span>{status?.stage} · {status?.completed || 0}/{status?.total || 1}</span>
@@ -126,7 +153,7 @@ export default function LearningWorkspace({api, documents, selected, selectDocum
     </div>}
     {error && <p className="scope-warning" role="alert">{error}</p>}
     {result && result.scope === scope && !missing && <article className="learning-result">
-      <div className="learning-result-toolbar"><span>{result.kind} · {result.mode} · {result.cached ? 'Cached' : 'Generated'} · {(result.elapsed_ms/1000).toFixed(2)} s · {result.sections} source sections · {result.generation_requests} AI calls</span>
+      <div className="learning-result-toolbar"><span>{result.learning_mode === 'deep' ? 'Deep Learning' : 'Fast Mode'} · {result.level || 'extractive'} · {result.kind} · {result.mode} · {result.cached ? 'Cached' : 'Generated'} · {(result.elapsed_ms/1000).toFixed(2)} s · {result.sections} source sections · {result.generation_requests} generation calls</span>
         <button onClick={copy}>{copied ? 'Copied' : 'Copy content'}</button></div>
       <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{img:() => null,
         a:({href,children}) => {

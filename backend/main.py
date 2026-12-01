@@ -21,7 +21,7 @@ from learning_api import router as learning_router
 app = FastAPI(
     title="PDF Intelligence API",
     description="Local AI-powered PDF assistant",
-    version="0.4.0"
+    version="0.4.1"
 )
 
 from services.document_manager import (
@@ -70,7 +70,7 @@ def home():
     return {
         "application": "PDF Intelligence",
         "status": "running",
-        "version": "0.4.0"
+        "version": "0.4.1"
     }
 
 
@@ -89,7 +89,7 @@ def health_check():
 
     return {
         "application": "PDF Intelligence",
-        "version": "0.4.0",
+        "version": "0.4.1",
         "backend": "running",
         "ollama": ollama_status,
         "indexed_chunks": collection.count()

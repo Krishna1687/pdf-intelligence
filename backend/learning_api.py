@@ -10,6 +10,7 @@ from typing import Literal
 from conversation_api import inference_lock
 from services.document_manager import validate_documents, document_signature
 from services.learning import generate_artifact
+from services.semantic_learning import generate_semantic, concept_candidates
 from services.performance import Cancellation, Cancelled
 
 router = APIRouter(prefix='/api/learning', tags=['Learning'])
@@ -20,8 +21,11 @@ TTL = 900
 
 class LearningRequest(BaseModel):
     documents: list[str] = Field(min_length=1, max_length=2)
-    kind: Literal['summary','concepts','notes'] = 'summary'
+    kind: Literal['summary','concepts','notes','explain','relationships'] = 'summary'
     mode: Literal['quick','detailed','sections'] = 'quick'
+    learning_mode: Literal['fast','deep'] = 'fast'
+    level: Literal['beginner','intermediate','advanced'] = 'beginner'
+    concept: str = Field(default='',max_length=100)
 
 
 def cleanup():
@@ -38,6 +42,10 @@ def cleanup():
 
 @router.post('/jobs')
 def start_learning(payload: LearningRequest):
+    if payload.learning_mode == 'fast' and payload.kind in {'explain','relationships'}:
+        raise HTTPException(422,'Choose Deep Learning Mode for explanations or relationships.')
+    if payload.kind == 'explain' and not payload.concept.strip():
+        raise HTTPException(422,'Select an extracted concept first.')
     try:
         documents = validate_documents(payload.documents)
         signature = document_signature(documents)
@@ -46,7 +54,7 @@ def start_learning(payload: LearningRequest):
     if not inference_lock.acquire(blocking=False):
         raise HTTPException(429, 'Local processing is busy. Wait or cancel the active request.')
     identifier = str(uuid4())
-    cancel = Cancellation(180)
+    cancel = Cancellation(600 if payload.learning_mode == 'deep' else 180)
     job = {'id':identifier, 'status':'running', 'stage':'Starting learning task', 'completed':0, 'total':1,
            'documents':list(documents), 'signature':signature, 'cancel':cancel, 'updated':monotonic()}
     with jobs_lock:
@@ -60,7 +68,11 @@ def start_learning(payload: LearningRequest):
 
     def work():
         try:
-            result = generate_artifact(documents, payload.kind, payload.mode, cancel, progress)
+            if payload.learning_mode == 'deep' and payload.kind != 'concepts':
+                result = generate_semantic(documents,payload.kind,payload.mode,payload.level,payload.concept.strip(),cancel,progress)
+            else:
+                result = generate_artifact(documents, payload.kind, payload.mode, cancel, progress)
+                result = {**result,'learning_mode':'fast','concepts':concept_candidates(result['sources'])}
             with cancel.lock:
                 cancel.check()
                 if signature != document_signature(documents):
@@ -74,9 +86,13 @@ def start_learning(payload: LearningRequest):
         except (ValueError, FileNotFoundError, TimeoutError) as error:
             with jobs_lock:
                 job.update(status='error', error=str(error), updated=monotonic())
-        except Exception:
+        except Exception as error:
+            import requests
+            detail = ('Local AI is unavailable or timed out. Check Ollama and retry. No partial artifact was saved.'
+                      if isinstance(error,requests.RequestException) else
+                      'Learning processing failed. No partial artifact was saved. Retry the task.')
             with jobs_lock:
-                job.update(status='error', error='Learning processing failed. No partial artifact was saved. Retry the task.', updated=monotonic())
+                job.update(status='error', error=detail, updated=monotonic())
         finally:
             inference_lock.release()
     try:

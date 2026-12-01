@@ -4,6 +4,8 @@
 
 Reviewed the foundation diff before beginning v0.4.1. All 41 backend tests, 3 frontend tests, build and lint passed again. Browser availability was checked again and local browser access remained unavailable. Layout, scrolling, responsiveness, citation navigation, loading/cancellation interactions and chat/viewer browser acceptance therefore remain pending; section 7 is the precise manual checklist. This checkpoint records automated/API validation, not visual sign-off.
 
+Finalized locally as commit `81e8464`, tag `checkpoint/learning-foundation-20261201`. The remainder of this report preserves the original v0.4.0 handoff; its references to an uncommitted foundation describe that earlier handoff state. v0.4.1 changes are documented separately in `HYBRID_LEARNING.md`.
+
 Local version 0.4.0 foundation, 1 December 2026. The existing application now has a Learning workspace with whole-document extractive summaries, topic/concept extraction and grounded study notes. It is ready for manual acceptance, with browser interaction and visual QA still pending. No quiz, flashcard, adaptive interview, schedule, cloud or external-knowledge feature was added.
 
 ## 1 P0 finalization
