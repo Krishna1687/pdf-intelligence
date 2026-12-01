@@ -2,7 +2,7 @@
 
 This is the existing React/FastAPI/Ollama application. PDFs, Chroma and conversation history remain under `storage/`. No data is uploaded to cloud services. The normal launcher binds FastAPI to loopback and serves the built frontend from that same process.
 
-The Turbo optimization is version **0.3.1**. See `PERFORMANCE.md` for measured timings, settings and remaining limits. After updating source, run `Stop-PDF-Intelligence.cmd` and then `Start-PDF-Intelligence.cmd` to replace a launcher-owned older backend. A manually started older backend still needs Ctrl+C in its original terminal.
+The local Learning Intelligence foundation is version **0.4.0**. See [LEARNING_FOUNDATION.md](LEARNING_FOUNDATION.md) for summary/concept/note behavior, limits and manual acceptance instructions. `PERFORMANCE.md` retains the historical Turbo measurements and settings. After updating source, run `Stop-PDF-Intelligence.cmd` and then `Start-PDF-Intelligence.cmd` to replace a launcher-owned older backend. A manually started older backend still needs Ctrl+C in its original terminal.
 
 ## Start on this computer
 

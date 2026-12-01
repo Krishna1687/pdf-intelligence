@@ -49,6 +49,7 @@ embeddings = BoundedCache(128, 4 * 1024 * 1024)
 retrieval = BoundedCache(64, 2 * 1024 * 1024)
 metadata = BoundedCache(32, 4 * 1024 * 1024)
 extractions = BoundedCache(64, 2 * 1024 * 1024)
+learning = BoundedCache(24, 8 * 1024 * 1024, ttl=900)
 _revision = 0
 _revision_lock = RLock()
 
@@ -62,5 +63,5 @@ def invalidate():
     global _revision
     with _revision_lock:
         _revision += 1
-        for cache in (embeddings, retrieval, metadata, extractions):
+        for cache in (embeddings, retrieval, metadata, extractions, learning):
             cache.clear()

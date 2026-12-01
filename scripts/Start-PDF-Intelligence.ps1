@@ -110,7 +110,7 @@ try {
         } finally { Pop-Location }
     }
     $Health = Get-Json "$AppUrl/api/health"
-    if ($null -ne $Health -and ($Health.application -ne 'PDF Intelligence' -or $Health.version -ne '0.3.1')) {
+    if ($null -ne $Health -and ($Health.application -ne 'PDF Intelligence' -or $Health.version -ne '0.4.0')) {
         throw "Port $Port contains another or older backend. Stop it manually, then retry."
     }
     if ($null -eq $Health) {

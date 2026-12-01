@@ -28,6 +28,7 @@ import remarkGfm from "remark-gfm";
 import "./App.css";
 import {PerformanceDetails} from './performance';
 import {streamAnswer, usePerformanceMode, restoreComposerQuestion} from './streaming';
+import LearningWorkspace from './LearningWorkspace';
 
 
 const API = import.meta.env.VITE_API_URL || (location.port === "5173" ? "http://127.0.0.1:8000" : "");
@@ -107,6 +108,7 @@ function App() {
   const [messages, setMessages] = useState([]);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
+  const [workspace, setWorkspace] = useState('chat');
   const [mode, changeMode] = usePerformanceMode();
   const [stage, setStage] = useState('');
   const [provisional, setProvisional] = useState('');
@@ -1007,7 +1009,15 @@ function App() {
             <option value="deep">Deep Analysis</option>
           </select>
 
+          <nav className="workspace-tabs" aria-label="Workspace">
+            <button aria-pressed={workspace === 'chat'} disabled={busy} onClick={() => setWorkspace('chat')}>Chat</button>
+            <button aria-pressed={workspace === 'learning'} disabled={busy} onClick={() => setWorkspace('learning')}>Learning</button>
+          </nav>
+
         </header>
+
+        {workspace === 'learning' ? <LearningWorkspace api={API} documents={documents} selected={selected}
+          selectDocuments={persistSelection} openSource={openSource} setBusy={setBusy} busy={busy} /> : <>
 
 
         {/* CHAT CONTENT */}
@@ -1324,6 +1334,8 @@ function App() {
           </p>
 
         </footer>
+
+        </>}
 
       </main>
       {viewer && <aside className={`pdf-panel ${viewerExpanded ? "expanded" : ""}`} aria-label="PDF viewer">

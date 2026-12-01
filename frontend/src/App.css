@@ -6,6 +6,25 @@
   background: #0b1016;
 }
 
+.workspace-tabs { display:flex; gap:4px; }
+.workspace-tabs button, .learning-actions button, .learning-result-toolbar button { color:#91e5b6; background:#203b2f; border:1px solid #477a60; border-radius:6px; padding:7px 10px; cursor:pointer; }
+.workspace-tabs button[aria-pressed=true] { background:#37674e; color:#fff; }
+.learning-workspace { flex:1; min-height:0; overflow:auto; padding:24px; color:#d6e1ea; }
+.learning-workspace h1 { font-size:24px; margin:0 0 10px; }
+.learning-workspace > p { color:#a6b6c4; line-height:1.7; }
+.learning-controls { border:1px solid #2d4149; border-radius:10px; padding:16px; margin:20px 0; background:#111923; }
+.learning-controls fieldset { border:1px solid #344a51; margin-bottom:16px; max-height:180px; overflow:auto; }
+.learning-controls fieldset label { display:flex; gap:8px; padding:6px; overflow-wrap:anywhere; }
+.learning-controls select { margin:8px; padding:7px; color:#e7edf3; background:#19252f; border:1px solid #477a60; border-radius:5px; }
+.learning-actions { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+.learning-workspace button:disabled { opacity:.5; cursor:default; }
+.learning-progress { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:16px 0; }
+.learning-result { max-width:1100px; padding-bottom:40px; }
+.learning-result-toolbar { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; color:#a6b6c4; font-size:12px; border-bottom:1px solid #344a51; padding-bottom:12px; }
+.learning-result .markdown { overflow-wrap:anywhere; }
+.learning-result .markdown h2 { margin-top:26px; }
+@media(max-width:760px) { .learning-workspace { padding:16px; } .workspace-tabs { margin-left:auto; } }
+
 .mode-select { background:#192b26; color:#b5e5c9; border:1px solid #477a60; border-radius:7px; padding:7px; max-width:140px; font-size:12px; }
 .performance { margin-top:12px; border:1px solid #2d4149; border-radius:7px; padding:10px; font-size:12px; color:#a6b6c4; }
 .performance summary { cursor:pointer; color:#91e5b6; }
@@ -240,6 +259,7 @@
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   padding: 18px 25px;

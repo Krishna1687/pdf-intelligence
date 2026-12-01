@@ -1,5 +1,7 @@
 # Autonomous upgrade development record
 
+**Current local foundation: v0.4.0 Learning Intelligence.** P0 is finalized in commit `9eacf44`, tag `checkpoint/p0-stable-20261201`. See [LEARNING_FOUNDATION.md](LEARNING_FOUNDATION.md) for the page-aware extractive learning architecture, tests, measured performance, limitations and manual UI acceptance gate. Learning changes remain separate from that stable checkpoint. The older milestone records below are historical.
+
 **P0 stability acceptance, 1 December 2026:** see [P0_STABILITY_REPORT.md](P0_STABILITY_REPORT.md) for confirmed fixes, 31 backend regressions, 3 frontend tests, 34 real synthetic acceptance checks, performance comparisons and the review gate before v0.4.0. The application version remains 0.3.1; no release or Learning Intelligence implementation was started.
 
 **Current optimization milestone: v0.3.1.** See [PERFORMANCE.md](PERFORMANCE.md) for the Turbo routing, caching, streaming/cancellation, current measurements, 22-test regression suite and modified-file inventory. The record below describes checkpoint `57dea06`; its future streaming/validation items have since been implemented by the Turbo optimization. Learning modes and full-document summaries remain outside this task.
