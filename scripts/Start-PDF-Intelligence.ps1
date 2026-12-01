@@ -11,10 +11,11 @@ $ProjectKey = ([BitConverter]::ToString($Hasher.ComputeHash([Text.Encoding]::UTF
 $Hasher.Dispose()
 $LaunchMutex = New-Object Threading.Mutex($false, "Local\PDFIntelligence-$ProjectKey")
 $HasMutex = $false
+. (Join-Path $PSScriptRoot 'Process-State.ps1')
 
 function Read-State {
     if (Test-Path -LiteralPath $StateFile) {
-        return @(Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json)
+        return @(ConvertTo-OwnedProcessRecords (Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json))
     }
     return @()
 }

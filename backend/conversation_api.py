@@ -119,7 +119,7 @@ def conversation_chat(conversation_id: str, request: ConversationChat):
         raise HTTPException(504, "Local AI timed out. Try a narrower question.") from error
     except requests.RequestException as error:
         raise HTTPException(503, "Ollama is unavailable. Start Ollama and check the required models.") from error
-    except ValueError as error:
+    except (ValueError, FileNotFoundError) as error:
         raise HTTPException(409, str(error)) from error
     except Exception as error:
         raise HTTPException(500, "Unable to process this conversation. No messages were saved.") from error
@@ -207,7 +207,7 @@ async def stream_chat(conversation_id: str, payload: ConversationChat, request: 
             error_event('Local AI timed out. Try Turbo mode or a narrower question. No new messages were saved.')
         except requests.RequestException:
             error_event('Ollama disconnected or ended generation early. No new messages were saved.')
-        except (ValueError, HTTPException) as error:
+        except (ValueError, FileNotFoundError, HTTPException) as error:
             error_event(error.detail if isinstance(error, HTTPException) else str(error))
         except Exception:
             error_event('Unable to complete the response. No new messages were saved.')

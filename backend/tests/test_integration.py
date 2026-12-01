@@ -415,5 +415,148 @@ class TurboTests(unittest.TestCase):
         self.assertEqual(history.get_messages(identifier), [])
 
 
+class StabilityTests(unittest.TestCase):
+    upload = staticmethod(IntegrationTests.upload)
+    setUpClass = classmethod(IntegrationTests.setUpClass.__func__)
+    tearDownClass = classmethod(IntegrationTests.tearDownClass.__func__)
+
+    def test_qualified_extraction_does_not_answer_a_different_question(self):
+        from services.extraction import extract_answer
+        doc = self.upload('qualified.pdf', 'TECHNICAL SKILLS\nPython, SQL\nCONTACT INFORMATION\nhello@example.invalid')
+        for question in ["What is the phone number?", "Which skills are programming languages?",
+                         "What skills are missing?", "List skills from the course only",
+                         "What skills were used in 2024?"]:
+            with self.subTest(question=question):
+                self.assertIsNone(extract_answer(question, [doc], 'qualified', manager.document_signature([doc])))
+        email = extract_answer('What is the email address?', [doc], 'qualified', manager.document_signature([doc]))
+        self.assertIn('hello@example.invalid', email['answer'])
+        contact = self.upload('phone-fields.pdf', 'CONTACT INFORMATION\nhello@example.invalid\nReference: 1234567890\nPhone: +91 98765 43210')
+        phone = extract_answer('What is the phone number?', [contact], 'qualified', manager.document_signature([contact]))
+        self.assertIn('+91 98765 43210', phone['answer'])
+        self.assertNotIn('1234567890', phone['answer'])
+        both = extract_answer('List email and phone number', [contact], 'qualified', manager.document_signature([contact]))
+        self.assertIn('hello@example.invalid', both['answer'])
+        self.assertIn('+91 98765 43210', both['answer'])
+
+    def test_changed_pdf_never_returns_old_index_or_cached_answer(self):
+        doc = self.upload('changed.pdf', 'TECHNICAL SKILLS\nPython, SQL')
+        rag.ask_question('List skills', documents=[doc])
+        path = manager.UPLOAD_DIR / doc
+        original = path.read_bytes()
+        try:
+            path.write_bytes(pdf_bytes('TECHNICAL SKILLS\nRust only'))
+            for scope in ([doc], None):
+                with self.subTest(scope=scope), patch.object(rag, 'call_ollama') as generate:
+                    with self.assertRaisesRegex(ValueError, 'changed'):
+                        rag.ask_question('List skills', documents=scope)
+                    generate.assert_not_called()
+        finally:
+            path.write_bytes(original)
+
+    def test_named_document_extraction_keeps_every_skill_and_only_its_sources(self):
+        with patch.object(rag, 'call_ollama') as generate:
+            result = rag.ask_question('What technical skills are listed in the resume only?', documents=[self.resume, self.course])
+        generate.assert_not_called()
+        self.assertIn('Python', result['answer'])
+        self.assertIn('SQL', result['answer'])
+        self.assertNotIn('Kubernetes', result['answer'])
+        self.assertEqual({source['document'] for source in result['sources']}, {self.resume})
+
+    def test_grouped_citations_validate_each_id(self):
+        sources = [{'document':'a.pdf', 'page':1, 'text':'Python and SQL are listed.'},
+                   {'document':'b.pdf', 'page':2, 'text':'Rust is listed.'}]
+        valid = rag.validate_answer('Python and Rust are listed. [Source 1, Source 2]', sources)
+        self.assertIn('[Source 1] [Source 2]', valid)
+        invalid = rag.validate_answer('Invented fact. [Source 1, Source 99]', sources)
+        self.assertIn('retrieved source excerpts', invalid)
+        self.assertNotIn('Invented fact', invalid)
+
+    def test_concurrent_identical_uploads_are_atomic(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        content = pdf_bytes('Concurrent duplicate ingestion stability fixture')
+        barrier = Barrier(2)
+        def upload():
+            barrier.wait(timeout=5)
+            return manager.upload_document('concurrent.pdf', content)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: upload(), range(2)))
+        self.assertEqual(sorted(result['status'] for result in results), ['duplicate', 'success'])
+        self.assertEqual(results[0]['document'], results[1]['document'])
+        self.assertTrue(manager.registered_pdf(results[0]['document']).is_file())
+
+    def test_unreadable_pdf_errors_roll_back(self):
+        document = pymupdf.open()
+        document.new_page()
+        blank = document.tobytes()
+        document.close()
+        for name, data in [('scan.pdf', blank), ('malformed.pdf', b'%PDF-1.7\nbroken')]:
+            with self.subTest(name=name):
+                response = client.post('/api/documents/upload', files={'file': (name, data)})
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertFalse(any(file.name.endswith('_' + name) for file in manager.UPLOAD_DIR.iterdir()))
+
+    def test_partial_ingestion_cannot_be_queried_and_failure_preserves_library(self):
+        from threading import Event, Thread
+        entered, release = Event(), Event()
+        previous = set(vectors.collection.get(include=[])['ids'])
+        errors = []
+        original_store = manager.store_chunks
+        def partial(chunks):
+            original_store(chunks[:1])
+            entered.set()
+            release.wait(5)
+            raise requests.ConnectionError('Synthetic embedding outage')
+        def upload():
+            try:
+                manager.upload_document('partial.pdf', pdf_bytes('Partial ingestion rollback marker'))
+            except requests.ConnectionError:
+                errors.append('rolled back')
+        with patch.object(manager, 'store_chunks', side_effect=partial):
+            worker = Thread(target=upload)
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                with self.assertRaisesRegex(ValueError, 'being updated'):
+                    rag.ask_question('List skills', documents=None)
+                self.assertEqual(client.get('/api/documents').status_code, 200)
+            finally:
+                release.set()
+                worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, ['rolled back'])
+        self.assertEqual(set(vectors.collection.get(include=[])['ids']), previous)
+        self.assertFalse(any(file.name.endswith('_partial.pdf') for file in manager.UPLOAD_DIR.iterdir()))
+
+    def test_new_version_preserves_original_and_isolates_cached_extraction(self):
+        old = self.upload('versioned.pdf', 'TECHNICAL SKILLS\nPython')
+        first = rag.ask_question('List skills', documents=[old], cache_namespace='versioned')
+        new = self.upload('versioned.pdf', 'TECHNICAL SKILLS\nRust')
+        second = rag.ask_question('List skills', documents=[new], cache_namespace='versioned')
+        restored = rag.ask_question('List skills', documents=[old], cache_namespace='versioned')
+        self.assertNotEqual(old, new)
+        self.assertIn('Python', first['answer'])
+        self.assertIn('Rust', second['answer'])
+        self.assertNotIn('Python', second['answer'])
+        self.assertIn('Python', restored['answer'])
+        self.assertTrue(manager.registered_pdf(old).is_file())
+
+    def test_oversized_section_scan_falls_back_without_unbounded_extraction(self):
+        from services.extraction import structured_document
+        with pymupdf.open() as document:
+            for number in range(129):
+                document.new_page().insert_text((60, 60), f'TECHNICAL SKILLS\nPython page {number + 1}')
+            content = document.tobytes()
+        response = client.post('/api/documents/upload', files={'file': ('129-pages.pdf', content)})
+        self.assertEqual(response.status_code, 200)
+        doc = response.json()['document']
+        self.assertEqual(response.json()['pages_with_text'], 129)
+        self.assertIsNone(structured_document(doc))
+        with patch.object(rag, 'call_ollama', return_value='Python is mentioned. [Source 1]') as generate:
+            result = rag.ask_question('List skills', documents=[doc])
+        generate.assert_called_once()
+        self.assertEqual(result['performance']['route'], 'standard_rag')
+
+
 if __name__ == '__main__':
     unittest.main()

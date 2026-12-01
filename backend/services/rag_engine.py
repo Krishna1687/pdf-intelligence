@@ -204,6 +204,10 @@ def validate_answer(raw, sources, question=''):
     if re.match(r'^\s*(?:insufficient evidence|the (?:retrieved |provided )?(?:passages|documents|evidence) (?:do not|does not))\b', text, re.I):
         return 'Insufficient evidence in the retrieved passages. Check the original PDF for information outside these passages.'
     text = re.sub(r'\[source\s*(\d+)\]', lambda m: f'[Source {m[1]}]', text, flags=re.I)
+    # Normalize grouped model references before validating every individual ID.
+    text = re.sub(r'\[Source\s+\d+(?:\s*,\s*(?:Source\s+)?\d+)+\]',
+                  lambda match: ' '.join(f'[Source {number}]' for number in re.findall(r'\d+', match[0])),
+                  text, flags=re.I)
     kept = []
     for paragraph in re.split(r'\n\s*\n|\n(?=\s*[-*] )', text):
         ids = {int(number) for number in re.findall(r'\[Source (\d+)\]', paragraph)}

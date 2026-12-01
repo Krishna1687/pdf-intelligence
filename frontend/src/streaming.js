@@ -1,5 +1,13 @@
 import { useState } from "react";
 
+export function restoreComposerQuestion(draft, submitted, savedMessages = []) {
+  if (draft.trim()) return draft;
+  const completed = savedMessages.at(-2)?.role === 'user'
+    && savedMessages.at(-2)?.content === submitted
+    && savedMessages.at(-1)?.role === 'assistant';
+  return completed ? '' : submitted;
+}
+
 export async function streamAnswer(api, path, body, controller, onEvent) {
   const timeout = setTimeout(() => controller.abort("timeout"), 250000);
   try {
@@ -18,6 +26,7 @@ export async function streamAnswer(api, path, body, controller, onEvent) {
     while (true) {
       const {value, done} = await reader.read();
       buffer += decoder.decode(value, {stream:!done});
+      if (done && buffer.trim()) buffer += "\n";
       const lines = buffer.split("\n");
       buffer = lines.pop();
       for (const line of lines) {

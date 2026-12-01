@@ -61,6 +61,8 @@ Open **http://127.0.0.1:5173**. Development requests use port 8000; the producti
 
 ## Verification
 
+The P0 milestone report and manual acceptance checklist are in [P0_STABILITY_REPORT.md](P0_STABILITY_REPORT.md). Run `npm.cmd --prefix frontend test` for frontend stream/recovery regressions. Run `.\.venv\Scripts\python.exe backend\tests\p0_acceptance.py` for real local-model acceptance on a freshly generated synthetic library under `.test-storage/`; production data is never used.
+
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s backend\tests -v
 .\.venv\Scripts\python.exe -m compileall -q backend

@@ -27,7 +27,7 @@ import remarkGfm from "remark-gfm";
 
 import "./App.css";
 import {PerformanceDetails} from './performance';
-import {streamAnswer, usePerformanceMode} from './streaming';
+import {streamAnswer, usePerformanceMode, restoreComposerQuestion} from './streaming';
 
 
 const API = import.meta.env.VITE_API_URL || (location.port === "5173" ? "http://127.0.0.1:8000" : "");
@@ -658,9 +658,7 @@ function App() {
           );
 
           setMessages(saved.messages || []);
-          const last = saved.messages || [];
-          if (last.at(-2)?.content === value && last.at(-1)?.role === 'assistant') setQuestion('');
-          else setQuestion(value);
+          setQuestion(draft => restoreComposerQuestion(draft, value, saved.messages || []));
 
         } catch {
           setNotice(
@@ -669,7 +667,7 @@ function App() {
         }
       }
 
-      if (!chat) setQuestion(value);
+      if (!chat) setQuestion(draft => restoreComposerQuestion(draft, value));
 
     } finally {
       submitting.current = false;

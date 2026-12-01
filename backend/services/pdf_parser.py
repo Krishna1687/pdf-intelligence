@@ -9,16 +9,25 @@ PDF_LOCK = Lock()
 def extract_pdf_text(file_path):
     pages = []
 
-    with PDF_LOCK, pymupdf.open(file_path) as document:
-        for page_number, page in enumerate(document, start=1):
-            text = page.get_text().strip()
+    with PDF_LOCK:
+        try:
+            # Opening malformed files by path can retain a Windows handle in
+            # the native exception traceback, preventing transactional cleanup.
+            document = pymupdf.open(stream=Path(file_path).read_bytes(), filetype='pdf')
+        except pymupdf.FileDataError as error:
+            raise ValueError('Invalid or damaged PDF. Export a readable PDF and retry.') from error
+        with document:
+            if document.needs_pass:
+                raise ValueError('Password-protected PDFs are unsupported. Upload an unlocked copy.')
+            for page_number, page in enumerate(document, start=1):
+                text = page.get_text().strip()
 
-            if text:
-                pages.append({
-                    "document": Path(file_path).name,
-                    "page": page_number,
-                    "text": text
-                })
+                if text:
+                    pages.append({
+                        "document": Path(file_path).name,
+                        "page": page_number,
+                        "text": text
+                    })
 
     return pages
 

@@ -42,6 +42,19 @@ def extraction_intent(question):
         ('dates', r'\bdates\b')):
         if re.search(pattern, text):
             categories.append(category)
+    # Only broad enumeration is safe for the section fast path. Residual words
+    # can constrain a category by employer, document, date or classification.
+    remainder = text
+    for pattern in (r'\bprofessional experience\b|\bwork experience\b|\bemployment history\b',
+                    r'\bcourse (?:topics|content)\b', r'\bspoken languages?\b'):
+        remainder = re.sub(pattern, '', remainder)
+    allowed = set(('list extract identify show what which give main technical applicable skills skill '
+                   'certification certifications certificate certificates education educational qualifications qualification '
+                   'course modules module curriculum syllabus contact information details email mail phone number address dates '
+                   'so are is listed the in document documents please all and separately cite sources of from available '
+                   'me us can you could would tell').split())
+    if set(re.findall(r'\w+', remainder)) - allowed:
+        return None
     return categories or None
 
 
@@ -94,7 +107,17 @@ def structured_document(name):
 
 
 def extract_answer(question, documents, namespace, signature):
-    categories = extraction_intent(question)
+    intent_question = question
+    target = re.search(r'\b(?:in|from)\s+(?:the\s+)?(resume|cv|course|brochure)\s+only\b', question, re.I)
+    if target and documents:
+        # Resolve only an unambiguous named role inside the authorized selection.
+        role = r'resume|\bcv\b' if target[1].casefold() in {'resume', 'cv'} else r'course|brochure'
+        matches = [name for name in documents if re.search(role, original_filename(name), re.I)]
+        if len(matches) != 1:
+            return None
+        documents = matches
+        intent_question = question[:target.start()] + question[target.end():]
+    categories = extraction_intent(intent_question)
     if not categories or not documents or len(documents) > 2:
         return None
     key = (namespace, signature, question.casefold(), tuple(categories))
@@ -107,6 +130,28 @@ def extract_answer(question, documents, namespace, signature):
         if structured is None:
             return None
         relevant = [section for section in structured['sections'] if section['category'] in categories and section['lines']]
+        # A specific contact field must never return a different field.
+        fields = {}
+        if re.search(r'\be-?mail\b', question, re.I):
+            fields['email'] = r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}'
+        if re.search(r'\bphone\b', question, re.I):
+            fields['phone'] = r'\+?\d[\d ()-]{6,}\d'
+        if fields and categories == ['contact']:
+            filtered, found_fields = [], set()
+            for section in relevant:
+                lines = []
+                for line in section['lines']:
+                    for kind, pattern in fields.items():
+                        if kind == 'phone' and not re.search(r'\b(phone|telephone|tel|mobile)\b', section['label'] + ' ' + line['text'], re.I):
+                            continue
+                        for match in re.finditer(pattern, line['text']):
+                            lines.append({'page':line['page'], 'text':match.group()})
+                            found_fields.add(kind)
+                if lines:
+                    filtered.append({**section, 'lines':lines})
+            if found_fields != set(fields):
+                return None
+            relevant = filtered
         if not relevant and categories != ['dates']:
             return None  # Absence/ambiguous layout needs RAG, not a guessed answer.
         paragraphs.append('### ' + original_filename(name))

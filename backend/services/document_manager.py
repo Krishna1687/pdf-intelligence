@@ -2,6 +2,8 @@
 import hashlib
 from pathlib import Path
 import re
+from functools import wraps
+from threading import RLock
 from .paths import STORAGE
 from . import cache
 
@@ -15,6 +17,16 @@ UPLOAD_DIR = STORAGE / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_FILE_SIZE = 20 * 1024 * 1024
+MUTATION_LOCK = RLock()
+integrity_cache = cache.BoundedCache(entries=256, bytes_limit=128 * 1024)
+
+
+def serialized_mutation(function):
+    @wraps(function)
+    def run(*args, **kwargs):
+        with MUTATION_LOCK:
+            return function(*args, **kwargs)
+    return run
 
 
 def original_filename(name):
@@ -30,6 +42,18 @@ def registered_pdf(name):
     records = collection.get(where={"document": name}, include=[], limit=1)
     if not records["ids"]:
         raise FileNotFoundError("Document is not indexed. Update the selection.")
+    # Current IDs embed the original content hash. A changed file cannot be
+    # paired with stale vectors, even after the response cache has expired.
+    expected = re.match(r'^([a-f0-9]{16})_', name)
+    if expected:
+        stat = path.stat()
+        key = (str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        digest = integrity_cache.get(key)
+        if digest is None:
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+            integrity_cache.put(key, digest)
+        if digest != expected[1]:
+            raise ValueError('The indexed PDF changed on disk. Restore the original file or upload the updated PDF as a new document and select it.')
     return path
 
 
@@ -45,16 +69,23 @@ def validate_documents(documents):
 
 
 def document_signature(documents):
-    names = documents if documents is not None else sorted(
-        file.name for file in UPLOAD_DIR.iterdir() if file.is_file() and not file.is_symlink() and file.suffix.lower() == '.pdf')
-    versions = []
-    for name in names:
-        path = UPLOAD_DIR / name
-        stat = path.stat()
-        versions.append((name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-    return (str(STORAGE), cache.revision(), tuple(versions))
+    # Do not answer from a partially populated index during a concurrent upload.
+    if not MUTATION_LOCK.acquire(blocking=False):
+        raise ValueError('The document library is being updated. Please retry after processing finishes.')
+    try:
+        names = documents if documents is not None else sorted({
+            item['document'] for item in collection.get(include=['metadatas'])['metadatas']})
+        versions = []
+        for name in names:
+            path = registered_pdf(name)
+            stat = path.stat()
+            versions.append((name, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
+        return (str(STORAGE), cache.revision(), tuple(versions))
+    finally:
+        MUTATION_LOCK.release()
 
 
+@serialized_mutation
 def upload_document(filename, content):
 
     filename = Path(filename.replace("\\", "/")).name
@@ -91,6 +122,7 @@ def upload_document(filename, content):
             )
 
             if records["ids"]:
+                registered_pdf(existing.name)
                 return {
                     "status": "duplicate",
                     "document": existing.name,
@@ -106,7 +138,7 @@ def upload_document(filename, content):
 
         if not chunks:
             raise ValueError(
-                "No readable text found in this PDF."
+                "No readable text found in this PDF. OCR is not supported; upload a PDF with selectable text."
             )
 
         store_chunks(chunks)
@@ -164,6 +196,7 @@ def list_documents():
     return documents
 
 
+@serialized_mutation
 def delete_document(filename):
     if "/" in filename or "\\" in filename:
         raise ValueError("Invalid filename.")
