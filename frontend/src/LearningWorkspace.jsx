@@ -2,7 +2,7 @@ import {useEffect, useRef, useState} from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-export default function LearningWorkspace({api, documents, selected, selectDocuments, openSource, setBusy, busy}) {
+export default function LearningWorkspace({api, documents, selected, selectDocuments, openSource, setBusy, busy, revisionTopic}) {
   const [mode, setMode] = useState('quick');
   const [learningMode,setLearningMode] = useState('fast');
   const [level,setLevel] = useState('beginner');
@@ -110,6 +110,7 @@ export default function LearningWorkspace({api, documents, selected, selectDocum
 
   return <section className="learning-workspace" aria-label="Learning workspace">
     <h1>Learning</h1>
+    {revisionTopic && <p role="status">Revision topic: <strong>{revisionTopic}</strong>. Generate concepts or notes from the selected assessment documents to review the evidence.</p>}
     <p>Build a grounded overview, explore concepts, and organize study notes from your selected PDFs.</p>
     <div className="learning-controls">
       <fieldset disabled={busy}><legend>Documents · select up to two</legend>

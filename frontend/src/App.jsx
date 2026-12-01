@@ -29,6 +29,7 @@ import "./App.css";
 import {PerformanceDetails} from './performance';
 import {streamAnswer, usePerformanceMode, restoreComposerQuestion} from './streaming';
 import LearningWorkspace from './LearningWorkspace';
+import QuizWorkspace from './QuizWorkspace';
 
 
 const API = import.meta.env.VITE_API_URL || (location.port === "5173" ? "http://127.0.0.1:8000" : "");
@@ -109,6 +110,7 @@ function App() {
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [workspace, setWorkspace] = useState('chat');
+  const [revisionTopic,setRevisionTopic] = useState('');
   const [mode, changeMode] = usePerformanceMode();
   const [stage, setStage] = useState('');
   const [provisional, setProvisional] = useState('');
@@ -409,6 +411,7 @@ function App() {
       setSelected(chat.documents);
       localStorage.setItem(ACTIVE_CHAT_KEY, chat.id);
       await refreshConversations();
+      return true;
     } catch (error) {
       setNotice(error.message);
     } finally {
@@ -1012,12 +1015,16 @@ function App() {
           <nav className="workspace-tabs" aria-label="Workspace">
             <button aria-pressed={workspace === 'chat'} disabled={busy} onClick={() => setWorkspace('chat')}>Chat</button>
             <button aria-pressed={workspace === 'learning'} disabled={busy} onClick={() => setWorkspace('learning')}>Learning</button>
+            <button aria-pressed={workspace === 'quiz'} disabled={busy} onClick={() => setWorkspace('quiz')}>Quiz</button>
           </nav>
 
         </header>
 
-        {workspace === 'learning' ? <LearningWorkspace api={API} documents={documents} selected={selected}
-          selectDocuments={persistSelection} openSource={openSource} setBusy={setBusy} busy={busy} /> : <>
+        {workspace === 'quiz' ? <QuizWorkspace api={API} documents={documents} selected={selected}
+          openSource={openSource} setBusy={setBusy} busy={busy} revise={async (docs,topic) => {
+            if (await persistSelection(docs)) {setRevisionTopic(topic); setWorkspace('learning');}
+          }} /> : workspace === 'learning' ? <LearningWorkspace api={API} documents={documents} selected={selected}
+          selectDocuments={persistSelection} openSource={openSource} setBusy={setBusy} busy={busy} revisionTopic={revisionTopic} /> : <>
 
 
         {/* CHAT CONTENT */}

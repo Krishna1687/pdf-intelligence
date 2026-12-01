@@ -16,12 +16,13 @@ from typing import Literal
 from services.document_manager import registered_pdf, original_filename
 from services.pdf_parser import pdf_page_count, render_pdf_page
 from learning_api import router as learning_router
+from quiz_api import router as quiz_router
 
 
 app = FastAPI(
     title="PDF Intelligence API",
     description="Local AI-powered PDF assistant",
-    version="0.4.1"
+    version="0.5.0"
 )
 
 from services.document_manager import (
@@ -70,7 +71,7 @@ def home():
     return {
         "application": "PDF Intelligence",
         "status": "running",
-        "version": "0.4.1"
+        "version": "0.5.0"
     }
 
 
@@ -89,7 +90,7 @@ def health_check():
 
     return {
         "application": "PDF Intelligence",
-        "version": "0.4.1",
+        "version": "0.5.0",
         "backend": "running",
         "ollama": ollama_status,
         "indexed_chunks": collection.count()
@@ -189,6 +190,7 @@ def remove_document(filename: str):
         )
 app.include_router(conversation_router)
 app.include_router(learning_router)
+app.include_router(quiz_router)
 
 
 @app.get("/api/documents/{document_id}/file")
